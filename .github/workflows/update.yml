@@ -68,6 +68,11 @@ jobs:
           if [ -d data/bench ]; then cp -r data/bench _site/data/; fi
           if [ -f data/Index_Returns.csv ]; then cp data/Index_Returns.csv _site/data/; fi
           echo "index files published: $(ls _site/data/bench 2>/dev/null | wc -l)"
+          # Today tab + Market valuation tab
+          if [ -f data/today.json ]; then cp data/today.json _site/data/; fi
+          if [ -f data/valuation.json ]; then cp data/valuation.json _site/data/; fi
+          if [ -d data/valuation ]; then cp -r data/valuation _site/data/; fi
+          echo "valuation files published: $(ls _site/data/valuation 2>/dev/null | wc -l)"
           du -sh _site
 
       - name: Upload website
