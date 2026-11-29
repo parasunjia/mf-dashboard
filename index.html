@@ -124,11 +124,14 @@ a.fl { color:var(--ink); text-decoration:none; } a.fl:hover { text-decoration:un
   <span class="meta" id="asof">Loading…</span>
   <span id="fresh"></span>
   <nav class="tabs">
+    <button data-tab="today">Today</button>
     <button data-tab="cat" class="on">Category overview</button>
+    <button data-tab="roll">Rolling returns</button>
     <button data-tab="amc">AMC view</button>
     <button data-tab="cmp">Compare funds</button>
     <button data-tab="league">Category league</button>
     <button data-tab="idx">Indices</button>
+    <button data-tab="val">Market valuation</button>
     <button data-tab="fund">Fund details</button>
   </nav>
   <button class="btn small" id="themeBtn" title="Switch light / dark">◐ Theme</button>
@@ -173,6 +176,44 @@ a.fl { color:var(--ink); text-decoration:none; } a.fl:hover { text-decoration:un
     </div>
     <div id="catPeriodic"></div>
     <div id="catScatter"></div>
+  </section>
+
+  <!-- ================= TODAY ================= -->
+  <section class="view" id="v-today"><div id="todayBody"></div></section>
+
+  <!-- ================= ROLLING RETURNS ================= -->
+  <section class="view" id="v-roll">
+    <div class="controls">
+      <label>Rolling window <select id="rWin"><option value="1">1 year</option><option value="3" selected>3 years</option><option value="5">5 years</option></select></label>
+      <label>Period <select id="rPer"><option value="5">Last 5 years</option><option value="10" selected>Last 10 years</option><option value="0">Full history</option></select></label>
+      <label class="chk" style="flex-direction:row;align-items:center;gap:6px;font-size:13px;color:var(--ink);padding-bottom:7px" title="Compare only funds that have a rolling return on every day of the period, so all funds are judged on the same dates"><input type="checkbox" id="rFull" checked> Common period only</label>
+      <span class="note" style="align-self:center;max-width:520px">Uses the Plan, Category, "Returns as on" date and Benchmark filters above. A new window starts on every trading day.</span>
+      <span style="flex:1"></span>
+      <button class="btn" id="rCsv">Download CSV</button>
+    </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+        <div style="flex:1;min-width:300px"><h2 id="rTitle">Rolling returns</h2><p class="sub" style="margin:0" id="rSub"></p></div>
+        <div class="searchbox"><input type="search" id="rSearch" placeholder="Search fund…" aria-label="Search fund in rolling returns"></div>
+      </div>
+      <div class="legendq" style="margin-bottom:8px">Shading = quartile in category for that column:
+        <span><span class="sw q1" style="border-radius:3px;width:14px;height:14px"></span>Q1 best</span><span><span class="sw q2" style="border-radius:3px;width:14px;height:14px"></span>Q2</span>
+        <span><span class="sw q3" style="border-radius:3px;width:14px;height:14px"></span>Q3</span><span><span class="sw q4" style="border-radius:3px;width:14px;height:14px"></span>Q4 worst</span> · for "% negative / below" columns lower is better</div>
+      <div class="tablewrap" id="rTable"></div>
+    </div>
+    <div id="rBoxCard"></div>
+  </section>
+
+  <!-- ================= MARKET VALUATION ================= -->
+  <section class="view" id="v-val">
+    <div class="controls">
+      <label>Measure <select id="vMetric"><option value="pe">P/E (price to earnings)</option><option value="pb">P/B (price to book)</option><option value="dy">Dividend yield %</option></select></label>
+      <label>Compare with <select id="vWin"><option value="5Y">Last 5 years</option><option value="10Y" selected>Last 10 years</option><option value="C21">Since Apr 2021 (consolidated earnings)</option><option value="ALL">Full history</option></select></label>
+      <label>Index group <select id="vGrp"><option value="">All groups</option><option>Broad market</option><option>Sector</option><option>Thematic</option><option>Strategy</option></select></label>
+      <span style="flex:1"></span>
+      <div class="searchbox" style="align-self:end"><input type="search" id="vSearch" placeholder="Search index…" aria-label="Search index"></div>
+    </div>
+    <div id="valBody"></div>
   </section>
 
   <!-- ================= AMC VIEW ================= -->
@@ -1215,6 +1256,12 @@ async function renderFund() {
         ${tri ? `<label style="font-size:12px;color:var(--ink-2)">Window <select id="roWin">${["1", "3", "5"].map(w => `<option value="${w}" ${w === store.get("roWin", "3") ? "selected" : ""}>${w} year</option>`).join("")}</select></label>` : ""}
       </div><div id="roChart"></div><div class="tiles" id="roStats" style="margin:10px 0 0"></div>
     </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;align-items:end">
+        <div><h2>Rolling return history</h2><p class="sub" style="margin:0" id="rhSub"></p></div>
+        <label style="font-size:12px;color:var(--ink-2)">Window <select id="rhWin">${["1", "3", "5"].map(w => `<option value="${w}" ${w === store.get("rhWin", "3") ? "selected" : ""}>${w} year</option>`).join("")}</select></label>
+      </div><div id="rhChart"></div><div class="tiles" id="rhStats" style="margin:10px 0 0"></div>
+    </div>
     <div class="grid2">
       <div class="card"><h2>Trailing returns vs category</h2><p class="sub">≤1Y absolute, >1Y CAGR · as on ${fmtD(s.end)}${s.me ? " (month-end)" : ""}</p><div class="tablewrap" id="fundTr"></div></div>
       <div class="card"><h2>Calendar years and risk vs category</h2><p class="sub">Rank among funds that existed for the full year · risk over ${s.riskP} (${s.riskF === "M" ? "monthly" : "daily"} returns), beta vs ${esc($("#fBench").selectedOptions[0]?.text)}</p><div class="tablewrap" id="fundCal"></div></div>
@@ -1271,6 +1318,7 @@ async function renderFund() {
   $("#fundHeat").innerHTML = hm + "</tbody></table>";
   renderDrawdowns(f, ser, file, s, tri);
   renderRollingOut(f, ser, tri, s);
+  renderRollingHist(f, ser, avg, tri, s);
 }
 /* rolling outperformance: fund's rolling return minus benchmark's rolling return, same window and dates */
 function rollingSeries(f, end, w) {
@@ -1300,14 +1348,249 @@ function renderRollingOut(f, ser, tri, s) {
   $("#roWin").onchange = draw; draw();
 }
 
+/* ============================== TODAY ============================== */
+let TODAY = null, VAL = null;
+const loadToday = () => TODAY ||= loadJSON("data/today.json").catch(() => null);
+const loadVal = () => VAL ||= loadJSON("data/valuation.json").catch(() => null);
+const fmtS = (v, nd = 2) => v == null || !isFinite(v) ? "–" : `${v >= 0 ? "+" : "−"}${(Math.abs(v) * 100).toFixed(nd)}%`;
+const moveSpan = (v, nd = 2) => v == null || !isFinite(v) ? "–" : `<span style="color:var(${v >= 0 ? "--pos" : "--neg"})">${v >= 0 ? "▲" : "▼"} ${(Math.abs(v) * 100).toFixed(nd)}%</span>`;
+const monthLabel = ym => { const [y, m] = ym.split("-"); return `${MON[+m - 1]} ${y}`; };
+async function renderToday() {
+  const el = $("#todayBody"), plan = $("#fPlan").value;
+  const [t, v] = await Promise.all([loadToday(), loadVal()]);
+  if (!t) { el.innerHTML = `<div class="card empty">Today's snapshot is not available yet. Run the update once with the new mf_update.py (it creates data/today.json).</div>`; return; }
+  const per = store.get("tPer", "d1"), PL = { d1: "1 day", w1: "1 week", mtd: "Month to date" };
+  const acs = [...new Set(t.cats.map(c => c.ac))].filter(Boolean).sort();
+  let tac = store.get("tAc", "Equity"); if (tac !== "ALL" && !acs.includes(tac)) tac = acs[0] || "ALL";
+  // valuation snapshot line
+  let valLine = "";
+  const n50 = v?.indices?.find(i => i.id === "NIFTY 50") || v?.indices?.[0];
+  if (n50 && n50.pe != null) { const st = n50.stats?.pe?.["10Y"];
+    valLine = `<div class="card" style="padding:12px 16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      <div><b>${esc(n50.label)} P/E ${n50.pe.toFixed(2)}</b> on ${fmtD(n50.pe_date)}${st ? ` · 10-year average ${st.avg.toFixed(2)} · higher than ${st.pct.toFixed(0)}% of days in the last 10 years` : ""}${n50.pb != null ? ` · P/B ${n50.pb.toFixed(2)}` : ""}${n50.dy != null ? ` · Div yield ${n50.dy.toFixed(2)}%` : ""}</div>
+      <span style="flex:1"></span><button class="btn small" id="toVal">Market valuation →</button></div>`; }
+  const pool = t.funds.filter(f => f.pl === plan && f[per] != null && S.byCode.has(f.c)).sort((a, b) => b[per] - a[per]);
+  const top = pool.slice(0, 10), bot = pool.slice(-10).reverse();
+  const mvTable = (list, title) => `<div class="card"><h2>${title}</h2><p class="sub">${esc(t.movers_ac.join(", "))} funds, ${plan === "D" ? "Direct" : "Regular"} plan · ranked by ${PL[per].toLowerCase()} return</p>
+    <div class="tablewrap" style="max-height:none"><table><thead><tr><th class="l">#</th><th class="l">Fund</th><th class="l">Category</th>${Object.entries(PL).map(([k, l]) => `<th style="${k === per ? "color:var(--ink)" : ""}">${l}</th>`).join("")}</tr></thead><tbody>` +
+    list.map((f, i) => `<tr class="fund"><td class="l">${i + 1}</td><td class="l" style="max-width:300px;overflow:hidden;text-overflow:ellipsis"><a class="fl" href="#" data-fund="${f.c}" title="${esc(S.byCode.get(f.c).fn)}">${esc(S.byCode.get(f.c).n)}</a></td><td class="l" style="color:var(--ink-2)">${esc(S.cats.get(f.cat)?.name || f.cat)}</td>` +
+      Object.keys(PL).map(k => `<td style="${k === per ? "font-weight:650" : ""}">${moveSpan(f[k])}</td>`).join("") + `</tr>`).join("") + `</tbody></table></div></div>`;
+  el.innerHTML = `
+    <div class="card" style="padding:12px 16px"><h2 style="font-size:15px">Market snapshot · ${fmtD(t.as_of)}</h2>
+      <p class="sub" style="margin:2px 0 0">1 day = latest NAV vs the previous NAV · 1 week = vs 7 days earlier · month to date = vs last NAV of the previous month. Indices are NSE Total Return Indices.</p></div>
+    <div class="tiles">${t.indices.map(i => `<div class="tile"><div class="k">${esc(i.label)}</div><div class="v" style="font-size:21px">${moveSpan(i.d1)}</div>
+      <div class="s">${i.v.toLocaleString("en-IN", { maximumFractionDigits: 2 })} on ${fmtD(i.date)}</div><div class="s">1W ${fmtS(i.w1)} · MTD ${fmtS(i.mtd)} · YTD ${fmtS(i.ytd)}</div></div>`).join("")}</div>
+    ${valLine}
+    <div class="controls"><label>Rank funds by <span class="seg" id="tPer">${Object.entries(PL).map(([k, l]) => `<button class="btn small ${k === per ? "on" : ""}" data-p="${k}">${l}</button>`).join("")}</span></label>
+      <span class="note" style="align-self:end">Plan follows the filter at the top. ${pool.length} funds had a NAV on ${fmtD(t.as_of)}.</span></div>
+    <div class="grid2">${mvTable(top, `Top 10 · ${PL[per]}`)}${mvTable(bot, `Bottom 10 · ${PL[per]}`)}</div>
+    <div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end">
+      <div><h2>Categories this month · ${monthLabel(t.month)} to date</h2><p class="sub" style="margin:0">Average month-to-date return of the funds in each category (${plan === "D" ? "Direct" : "Regular"} plan), best at the top</p></div>
+      <label style="font-size:12px;color:var(--ink-2)">Asset class <select id="tAc">${[...acs, "ALL"].map(a => `<option value="${a}" ${a === tac ? "selected" : ""}>${a === "ALL" ? "All" : a}</option>`).join("")}</select></label></div>
+      <div id="tCatChart"></div></div>`;
+  $("#tPer").onclick = e => { const b = e.target.closest("button[data-p]"); if (b) { store.set("tPer", b.dataset.p); renderToday(); } };
+  $("#tAc").onchange = e => { store.set("tAc", e.target.value); renderToday(); };
+  if ($("#toVal")) $("#toVal").onclick = () => showTab("val");
+  el.querySelectorAll("a[data-fund]").forEach(a => a.onclick = e => { e.preventDefault(); openFund(+a.dataset.fund); });
+  const cs = t.cats.filter(c => c.pl === plan && (tac === "ALL" || c.ac === tac) && c.mtd != null).sort((a, b) => a.mtd - b.mtd);
+  if (!cs.length) { $("#tCatChart").innerHTML = `<div class="empty">No category data for this selection.</div>`; return; }
+  plot("tCatChart", [{ type: "bar", orientation: "h", x: cs.map(c => c.mtd * 100), y: cs.map(c => S.cats.get(c.id)?.name || c.id),
+      marker: { color: cs.map(c => c.mtd >= 0 ? css("--pos") : css("--neg")), cornerradius: 4 },
+      text: cs.map(c => fmtS(c.mtd)), textposition: "outside", cliponaxis: false, textfont: { size: 11, color: css("--ink-2") },
+      customdata: cs.map(c => [c.n, c.d1 == null ? "–" : fmtS(c.d1), c.ac]),
+      hovertemplate: "<b>%{y}</b> (%{customdata[2]})<br>Month to date: %{x:.2f}%<br>Latest day: %{customdata[1]}<br>%{customdata[0]} funds<extra></extra>" }],
+    { height: Math.max(220, cs.length * 22 + 60), hovermode: "closest", margin: { l: 230, r: 70, t: 10, b: 36 }, bargap: 0.35,
+      xaxis: { ticksuffix: "%", zeroline: true, zerolinewidth: 1.5 }, yaxis: { automargin: true, tickfont: { size: 11, color: css("--ink-2") }, showline: false, gridcolor: "rgba(0,0,0,0)" } });
+}
+
+/* ============================== ROLLING RETURNS ============================== */
+/* Every trading day d (fund NAV dates) in the period ending on the as-on date is the END of one window:
+   start = same calendar date w years earlier (NAV on or before it). 1Y absolute, 3Y/5Y CAGR (365-day years).
+   Benchmark and category average are measured over exactly the same start and end dates. */
+const R_HI = ["avg", "med", "min", "max", "beatB", "beatC"], R_LO = ["neg", "lt7", "lt10"];
+function rollStats(R, B, A) {
+  const s = R.slice().sort((a, b) => a - b), n = s.length;
+  const pct = cond => R.filter(cond).length / n;
+  const vsB = R.map((r, i) => B && B[i] != null ? r > B[i] : null).filter(x => x != null), vsC = R.map((r, i) => A && A[i] != null ? r > A[i] : null).filter(x => x != null);
+  return { n, avg: mean(R), med: quantile(s, 0.5), min: s[0], max: s[n - 1], q1: quantile(s, 0.25), q3: quantile(s, 0.75),
+    neg: pct(r => r < 0), lt7: pct(r => r < 0.07), lt10: pct(r => r < 0.10),
+    beatB: vsB.length ? vsB.filter(Boolean).length / vsB.length : null, beatC: vsC.length ? vsC.filter(Boolean).length / vsC.length : null };
+}
+function rollList(f, end, from, w, refs = []) {          // -> {d:[end dates], r:[returns], refs:[[...] per ref]}
+  const out = { d: [], r: [], refs: refs.map(() => []) };
+  const i1 = idx(f.d, end); if (i1 < 0) return out;
+  const minEnd = shift(f.d[0], { years: w });
+  for (let k = 0; k <= i1; k++) {
+    const d = f.d[k]; if (d < minEnd || (from && d < from)) continue;
+    const st = shift(d, { years: -w }), r = pointReturn(f, st, d, w === 1); if (r == null) continue;
+    out.d.push(d); out.r.push(r); refs.forEach((g, j) => out.refs[j].push(g ? pointReturn(g, st, d, w === 1) : null));
+  }
+  return out;
+}
+async function calcRolling(cat, plan, s, w, per, full) {
+  const key = ["ROLL", cat, plan, s.end, s.bmPick, w, per, full].join("|");
+  if (S.calc.has(key)) return S.calc.get(key);
+  const file = await catFile(cat, plan); if (!file) return null;
+  let tri = s.bmPick && s.bmPick !== "default" ? await loadBench(s.bmPick) : await catBench(cat);
+  if (tri) { const ib = idx(tri.d, s.end); if (ib < 0 || daysBetween(tri.d[ib], s.end) > 10) tri = null; }
+  const from = per ? shift(s.end, { years: -per }) : null, rows = new Map();
+  for (const [code, f] of file.ser) {
+    const i1 = idx(f.d, s.end); if (i1 < 0 || daysBetween(f.d[i1], s.end) > 10) continue;
+    if (full && from && f.d[0] > shift(from, { years: -w })) continue;           // must cover the whole period
+    const L = rollList(f, s.end, from, w, [tri, file.avg]); if (!L.r.length) continue;
+    rows.set(code, { code, first: L.d[0], last: L.d[L.d.length - 1], ...rollStats(L.r, tri ? L.refs[0] : null, L.refs[1]) });
+  }
+  const refRow = g => { if (!g) return null; const L = rollList(g, s.end, from, w); return L.r.length ? { first: L.d[0], ...rollStats(L.r) } : null; };
+  const ranks = {};
+  for (const k of [...R_HI, ...R_LO]) { const m = new Map(); rows.forEach((r, c) => m.set(c, r[k] == null ? null : (R_LO.includes(k) ? -r[k] : r[k]))); ranks[k] = rankMap(m); }
+  const out = { cat, plan, name: file.name, ac: file.ac, rows, ranks, tri, triRow: refRow(tri), avgRow: refRow(file.avg), from, w };
+  S.calc.set(key, out); return out;
+}
+let rollToken = 0, rollGroups = [];
+async function renderRolling() {
+  const tok = ++rollToken, s = settings(), cats = selectedCats(), el = $("#rTable");
+  const w = +$("#rWin").value, per = +$("#rPer").value, full = $("#rFull").checked;
+  $("#rFull").disabled = !per; store.set("roll", { w, per, full });
+  if (!cats.length) { el.innerHTML = `<div class="empty">Select at least one asset class and category at the top.</div>`; $("#rBoxCard").innerHTML = ""; return; }
+  const fresh = cats.filter(c => !S.calc.has(["ROLL", c, s.plan, s.end, s.bmPick, w, per, full && !!per].join("|"))).length;
+  await loadMany(cats.map(c => [c, s.plan]));
+  if (fresh > 2) busy(true, `Calculating rolling returns for ${fresh} categories…`);
+  const q = $("#rSearch").value.trim().toLowerCase(), groups = [];
+  try {
+    for (const c of cats) { await new Promise(r => setTimeout(r, 0)); const k = await calcRolling(c, s.plan, s, w, per, full && !!per); if (tok !== rollToken) return;
+      if (k && (k.rows.size || k.triRow)) groups.push({ k, codes: [...k.rows.keys()].filter(code => !q || S.byCode.get(code).n.toLowerCase().includes(q)) }); }
+  } finally { if (fresh > 2) busy(false); }
+  if (tok !== rollToken) return;
+  rollGroups = groups;
+  const nF = groups.reduce((a, g) => a + g.codes.length, 0), from = per ? shift(s.end, { years: -per }) : null;
+  $("#rTitle").textContent = `${w}-year rolling returns · ${nF} fund${nF === 1 ? "" : "s"}`;
+  $("#rSub").textContent = `${w === 1 ? "1-year absolute return" : `${w}-year CAGR`} for every trading day ${from ? `from ${fmtD(from)}` : "in the full history"} to ${fmtD(s.end)} (${s.plan === "D" ? "Direct" : "Regular"} plan).` +
+    `${full && per ? ` Only funds with ${w + per} years of history are shown, so every fund is measured on the same dates.` : " Funds with a shorter history are measured from their first full window (see 'From')."} % beat = share of windows in which the fund's return was higher than the benchmark / category-average return over the same window.`;
+  const sort = S.rsort || (S.rsort = store.get("rsort", { key: "avg", dir: -1 }));
+  const cols = [["n", "Windows", "n"], ["avg", "Average", "p"], ["med", "Median", "p"], ["min", "Minimum", "p"], ["max", "Maximum", "p"], ["beatB", "% beat benchmark", "pc"], ["beatC", "% beat category", "pc"], ["neg", "% negative", "pc"], ["lt7", "% below 7%", "pc"], ["lt10", "% below 10%", "pc"]];
+  const cell = (r, k, t, rk) => { const v = r?.[k]; const txt = v == null ? "–" : t === "n" ? v.toLocaleString("en-IN") : t === "p" ? fmtP(v) : (v * 100).toFixed(1) + "%"; return `<td class="${rk ? "q" + rk.q : ""}">${txt}</td>`; };
+  let h = `<table><thead><tr><th class="l name s" data-k="name">Fund</th><th class="s" data-k="first">From</th>${cols.map(([k, l]) => `<th class="s ${k === "avg" || k === "beatB" || k === "neg" ? "gl" : ""}" data-k="${k}">${l}${sort.key === k ? (sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead><tbody>`;
+  const span = 2 + cols.length;
+  for (const { k, codes } of groups) {
+    h += `<tr class="ghead"><td colspan="${span}">${esc(k.name)} <span style="font-weight:400;color:var(--ink-2)">· benchmark ${k.tri ? esc(k.tri.label) : "none (category average used)"}</span></td></tr>`;
+    const aggRow = (r, label, cls) => r ? `<tr class="agg ${cls}"><td class="l name">${label}</td><td>${fmtD(r.first)}</td>${cols.map(([c, , t]) => c.startsWith("beat") ? "<td>–</td>" : cell(r, c, t)).join("")}</tr>` : "";
+    h += aggRow(k.triRow, esc(k.tri?.label || ""), "bench") + aggRow(k.avgRow, "Category average (index)", "");
+    const rows = codes.map(c => k.rows.get(c)).sort((a, b) => {
+      if (sort.key === "name") return sort.dir * S.byCode.get(a.code).n.localeCompare(S.byCode.get(b.code).n);
+      if (sort.key === "first") return sort.dir * a.first.localeCompare(b.first);
+      const x = a[sort.key], y = b[sort.key]; if (x == null) return 1; if (y == null) return -1; return sort.dir * (x - y); });
+    for (const r of rows) { const f = S.byCode.get(r.code);
+      h += `<tr class="fund"><td class="l name"><a class="fl" href="#" data-fund="${r.code}" title="${esc(f.fn)}">${esc(f.n)}</a></td><td>${fmtD(r.first)}</td>${cols.map(([c, , t]) => cell(r, c, t, k.ranks[c]?.get(r.code))).join("")}</tr>`; }
+    if (!rows.length) h += `<tr><td class="l" colspan="${span}" style="color:var(--ink-2)">${q ? "No fund matches the search." : full && per ? `No fund has ${w + per} years of history — untick "Common period only" or shorten the period.` : "No fund has enough history."}</td></tr>`;
+  }
+  el.innerHTML = groups.length ? h + `</tbody></table>` : `<div class="empty">No data for this selection.</div>`;
+  el.onclick = e => { const th = e.target.closest("th.s"); if (th) { const kk = th.dataset.k; S.rsort = { key: kk, dir: S.rsort.key === kk ? -S.rsort.dir : (kk === "name" || R_LO.includes(kk) || kk === "first" ? 1 : -1) }; store.set("rsort", S.rsort); renderRolling(); return; }
+    const a = e.target.closest("a[data-fund]"); if (a) { e.preventDefault(); openFund(+a.dataset.fund); } };
+  // box plot for one category
+  const card = $("#rBoxCard");
+  if (groups.length !== 1) { card.innerHTML = groups.length ? `<div class="card note">Select a single category to see the spread of rolling returns as a chart.</div>` : ""; return; }
+  const g = groups[0], items = g.codes.map(c => ({ name: S.byCode.get(c).n, r: g.k.rows.get(c) })).sort((a, b) => a.r.med - b.r.med);
+  if (g.k.avgRow) items.unshift({ name: "Category average", r: g.k.avgRow, kind: "avg" });
+  if (g.k.triRow) items.unshift({ name: g.k.tri.label, r: g.k.triRow, kind: "bench" });
+  card.innerHTML = `<div class="card"><h2>Spread of ${w}-year rolling returns · ${esc(g.k.name)}</h2><p class="sub">Whiskers = worst and best window · box = middle half (25th–75th percentile) · line = median · sorted by median. Benchmark and category average at the bottom.</p><div id="rBox"></div></div>`;
+  const col = it => it.kind === "bench" ? css("--s2") : it.kind === "avg" ? css("--muted") : css("--s1");
+  plot("rBox", items.map(it => ({ type: "box", orientation: "h", name: it.name, y: [it.name], q1: [it.r.q1 * 100], median: [it.r.med * 100], q3: [it.r.q3 * 100], lowerfence: [it.r.min * 100], upperfence: [it.r.max * 100], mean: [it.r.avg * 100],
+      boxpoints: false, line: { color: col(it), width: 1.5 }, fillcolor: col(it) + "40", whiskerwidth: 0.4, hoverinfo: "x" })),
+    { height: Math.max(260, items.length * 24 + 80), hovermode: "closest", showlegend: false, margin: { l: 260, r: 20, t: 24, b: 40 },
+      xaxis: { ticksuffix: "%", zeroline: true }, yaxis: { automargin: true, gridcolor: "rgba(0,0,0,0)", tickfont: { size: 11, color: css("--ink-2") } },
+      shapes: [7, 10].map(x => ({ type: "line", x0: x, x1: x, yref: "paper", y0: 0, y1: 1, line: { color: css("--muted"), width: 1, dash: "dot" } })),
+      annotations: [7, 10].map(x => ({ x, yref: "paper", y: 1, yanchor: "bottom", text: x + "%", showarrow: false, font: { size: 10, color: css("--muted") } })) });
+}
+/* fund details: rolling return over time vs benchmark and category average */
+function renderRollingHist(f, ser, avg, tri, s) {
+  const draw = () => {
+    const w = +$("#rhWin").value; store.set("rhWin", String(w));
+    const L = rollList(ser, s.end, null, w, [tri, avg]);
+    if (!L.r.length) { $("#rhSub").textContent = `The fund has less than ${w} year${w > 1 ? "s" : ""} of history.`; Plotly.purge("rhChart"); $("#rhStats").innerHTML = ""; return; }
+    const st = rollStats(L.r, tri ? L.refs[0] : null, L.refs[1]);
+    $("#rhSub").textContent = `${w === 1 ? "1-year return" : `${w}-year CAGR`} ending on every trading day from ${fmtD(L.d[0])} to ${fmtD(L.d[L.d.length - 1])} · dotted lines at 7% and 10%`;
+    const tr = (ys, name, color, width) => { const [x, y] = downsample(L.d, ys.map(v => v == null ? null : v * 100), 1200); return { x, y, type: "scatter", mode: "lines", name, line: { color, width }, hovertemplate: "%{y:.2f}%" }; };
+    plot("rhChart", [tr(L.r, f.n, SERIES()[0], 2), ...(tri ? [tr(L.refs[0], tri.label, SERIES()[1], 1.5)] : []), tr(L.refs[1], "Category average", css("--muted"), 1.2)],
+      { height: 340, yaxis: { ticksuffix: "%", zeroline: true, zerolinewidth: 1.5 },
+        shapes: [7, 10].map(y => ({ type: "line", xref: "paper", x0: 0, x1: 1, y0: y, y1: y, line: { color: css("--muted"), width: 1, dash: "dot" } })) });
+    $("#rhStats").innerHTML = [["Average", fmtP(st.avg), `median ${fmtP(st.med)}`], ["Worst / best", `${fmtP(st.min, 1)} / ${fmtP(st.max, 1)}`, `${st.n.toLocaleString("en-IN")} windows`],
+      ...(tri ? [["Beat benchmark", `${(st.beatB * 100).toFixed(1)}%`, "of windows"]] : []), ["Beat category", st.beatC == null ? "–" : `${(st.beatC * 100).toFixed(1)}%`, "of windows"],
+      ["Negative", `${(st.neg * 100).toFixed(1)}%`, "of windows"], ["Below 7% / 10%", `${(st.lt7 * 100).toFixed(1)}% / ${(st.lt10 * 100).toFixed(1)}%`, "of windows"]]
+      .map(([k, v, sub]) => `<div class="tile"><div class="k">${k}</div><div class="v" style="font-size:20px">${v}</div><div class="s">${sub}</div></div>`).join("");
+  };
+  $("#rhWin").onchange = draw; draw();
+}
+
+/* ============================== MARKET VALUATION ============================== */
+const VM = { pe: "P/E", pb: "P/B", dy: "Dividend yield" };
+const VW = { "5Y": "last 5 years", "10Y": "last 10 years", C21: "since Apr 2021", ALL: "full history" };
+const VALF = new Map();
+const loadValFile = e => { if (!VALF.has(e.id)) VALF.set(e.id, loadJSON("data/" + e.file).catch(() => null)); return VALF.get(e.id); };
+function valStatsJS(dates, vals, end, win) {            // same rules as val_stats() in mf_update.py
+  const d = [], v = []; dates.forEach((x, i) => { if (x <= end && vals[i] != null) { d.push(x); v.push(vals[i]); } });
+  if (!d.length) return null;
+  const cur = v[v.length - 1], last = d[d.length - 1];
+  const start = win === "5Y" ? shift(last, { years: -5 }) : win === "10Y" ? shift(last, { years: -10 }) : win === "C21" ? "2021-03-31" : d[0];
+  const h = v.filter((x, i) => d[i] >= start); if (h.length < 20) return null;
+  const m = mean(h), sd = Math.sqrt(h.reduce((a, x) => a + (x - m) ** 2, 0) / (h.length - 1)), srt = h.slice().sort((a, b) => a - b);
+  return { avg: m, med: quantile(srt, 0.5), sd, min: srt[0], max: srt[srt.length - 1], pct: h.filter(x => x < cur).length / h.length * 100, z: sd > 0 ? (cur - m) / sd : null, from: d.find(x => x >= start), n: h.length, cur, last };
+}
+async function renderVal() {
+  const el = $("#valBody"), v = await loadVal();
+  if (!v || !v.indices?.length) { el.innerHTML = `<div class="card empty">No valuation data yet. Run the update once with the new mf_update.py (first download of P/E, P/B and dividend yield takes 10–20 minutes).</div>`; return; }
+  const m = $("#vMetric").value, w = $("#vWin").value, g = $("#vGrp").value, q = $("#vSearch").value.trim().toLowerCase();
+  store.set("val", { m, w, g });
+  const sort = S.vsort || (S.vsort = store.get("vsort", { key: "", dir: -1 }));
+  const rows = v.indices.filter(e => (!g || e.group === g) && (!q || e.label.toLowerCase().includes(q)) && e[m] != null).map(e => ({ e, st: e.stats?.[m]?.[w] || null }));
+  const val = (r, k) => k === "cur" ? r.e[m] : k === "vs" ? (r.st ? r.e[m] / r.st.avg - 1 : null) : k === "pe" || k === "pb" || k === "dy" ? r.e[k] : r.st?.[k];
+  if (sort.key) rows.sort((a, b) => { if (sort.key === "name") return sort.dir * a.e.label.localeCompare(b.e.label); const x = val(a, sort.key), y = val(b, sort.key); if (x == null) return 1; if (y == null) return -1; return sort.dir * (x - y); });
+  let sel = store.get("vSel", "NIFTY 50"); if (!v.indices.some(e => e.id === sel && e[m] != null)) sel = (rows[0] || {}).e?.id;
+  const hiBad = m !== "dy";                               // high P/E, P/B = expensive; high dividend yield = cheap
+  const th = (k, l, cls = "") => `<th class="s ${cls}" data-k="${k}">${l}${sort.key === k ? (sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`;
+  let h = `<table><thead><tr>${th("name", "Index", "l name")}<th class="l">Group</th><th>Date</th>${th("pe", "P/E", "gl")}${th("pb", "P/B")}${th("dy", "Div yield %")}${th("avg", `${VM[m]} average`, "gl")}${th("med", "Median")}${th("min", "Low")}${th("max", "High")}${th("vs", "Now vs average")}${th("z", "Std devs from average")}${th("pct", "Percentile")}</tr></thead><tbody>`;
+  for (const { e, st } of rows) {
+    const t = st ? (st.pct - 50) / 50 * (hiBad ? -1 : 1) : 0, [bg, fg] = st ? divColor(t * 0.85) : ["", ""];
+    const n = (x, nd = 2) => x == null ? "–" : x.toFixed(nd);
+    h += `<tr class="fund" data-id="${esc(e.id)}" style="cursor:pointer${e.id === sel ? ";outline:2px solid var(--accent);outline-offset:-2px" : ""}"><td class="l name">${esc(e.label)}</td><td class="l" style="color:var(--ink-2)">${esc(e.group)}</td><td>${fmtD(e[m + "_date"])}</td>
+      <td class="gl" style="${m === "pe" ? "font-weight:650" : ""}">${n(e.pe)}</td><td style="${m === "pb" ? "font-weight:650" : ""}">${n(e.pb)}</td><td style="${m === "dy" ? "font-weight:650" : ""}">${n(e.dy)}</td>
+      <td class="gl">${n(st?.avg)}</td><td>${n(st?.med)}</td><td>${n(st?.min)}</td><td>${n(st?.max)}</td><td>${st ? fmtS(e[m] / st.avg - 1, 1) : "–"}</td><td>${st?.z == null ? "–" : (st.z >= 0 ? "+" : "") + st.z.toFixed(2)}</td>
+      <td style="background:${bg};color:${fg}" title="${st ? `${VM[m]} was lower than today on ${st.pct.toFixed(1)}% of ${st.n.toLocaleString("en-IN")} days since ${fmtD(st.from)}` : "not enough history"}">${st ? st.pct.toFixed(0) + "%" : "–"}</td></tr>`;
+  }
+  el.innerHTML = `<div class="card" id="vChartCard"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end"><div><h2 id="vcTitle"></h2><p class="sub" style="margin:0" id="vcSub"></p></div>
+      <div class="seg" id="vcStats"></div></div><div id="vChart"></div></div>
+    <div class="card"><h2>${VM[m]} of NSE indices vs their own history (${VW[w]})</h2>
+      <p class="sub">Percentile = share of days in the ${VW[w]} when ${VM[m]} was lower than now. Shading: <span style="color:var(--neg)">red</span> = ${hiBad ? "higher" : "lower"} than usual (more expensive than its own history), <span style="color:var(--pos)">blue</span> = ${hiBad ? "lower" : "higher"} than usual (cheaper). Click a row to chart it. NSE does not publish a P/E when an index's total earnings are negative. Not investment advice.</p>
+      <div class="tablewrap" id="vTable">${rows.length ? h + "</tbody></table>" : `<div class="empty">No index matches.</div>`}</div></div>`;
+  $("#vTable").onclick = e => { const t = e.target.closest("th.s"); if (t) { const k = t.dataset.k; S.vsort = { key: k, dir: S.vsort.key === k ? -S.vsort.dir : (k === "name" ? 1 : -1) }; store.set("vsort", S.vsort); renderVal(); return; }
+    const tr = e.target.closest("tr[data-id]"); if (tr) { store.set("vSel", tr.dataset.id); renderVal(); } };
+  const ent = v.indices.find(e => e.id === sel); if (!ent) { $("#vChartCard").innerHTML = `<div class="empty">Pick an index in the table.</div>`; return; }
+  const j = await loadValFile(ent); if (!j) { $("#vChart").innerHTML = `<div class="empty">Could not load ${esc(ent.file)}.</div>`; return; }
+  const st = valStatsJS(j.dates, j[m], v.as_of, w);
+  $("#vcTitle").textContent = `${ent.label} · ${VM[m]}${m === "dy" ? " %" : ""} history`;
+  if (!st) { $("#vcSub").textContent = "Not enough history for this window."; Plotly.purge("vChart"); $("#vcStats").innerHTML = ""; return; }
+  $("#vcSub").textContent = `Now ${st.cur.toFixed(2)} on ${fmtD(st.last)} · ${VW[w]} average ${st.avg.toFixed(2)} (band = ±1 standard deviation, ${(st.avg - st.sd).toFixed(2)} to ${(st.avg + st.sd).toFixed(2)}) · higher than ${st.pct.toFixed(0)}% of days since ${fmtD(st.from)}`;
+  $("#vcStats").innerHTML = [["Now", st.cur.toFixed(2)], ["Average", st.avg.toFixed(2)], ["Median", st.med.toFixed(2)], ["Low", st.min.toFixed(2)], ["High", st.max.toFixed(2)]]
+    .map(([k, x]) => `<span class="chip" style="padding:4px 10px">${k} <b>${x}</b></span>`).join("");
+  const X = [], Y = []; j.dates.forEach((d, i) => { if (d >= st.from && d <= v.as_of && j[m][i] != null) { X.push(d); Y.push(j[m][i]); } });
+  const [dx, dy] = downsample(X, Y, 1500), x0 = dx[0], x1 = dx[dx.length - 1];
+  const band = (y, dash, w0 = 1) => ({ type: "line", x0, x1, y0: y, y1: y, line: { color: css("--ink-2"), width: w0, dash } });
+  const shapes = [{ type: "rect", x0, x1, y0: st.avg - st.sd, y1: st.avg + st.sd, fillcolor: css("--s1"), opacity: 0.08, line: { width: 0 } }, band(st.avg, "solid", 1.5), band(st.avg - st.sd, "dot"), band(st.avg + st.sd, "dot")];
+  const ann = [{ x: x1, y: st.avg, xanchor: "left", text: " avg", showarrow: false, font: { size: 10, color: css("--ink-2") } }];
+  if (m === "pe" && x0 < "2021-03-31" && x1 > "2021-03-31") { shapes.push({ type: "line", x0: "2021-03-31", x1: "2021-03-31", yref: "paper", y0: 0, y1: 1, line: { color: css("--muted"), width: 1, dash: "dash" } });
+    ann.push({ x: "2021-03-31", yref: "paper", y: 1, yanchor: "bottom", text: "NSE switches to consolidated earnings", showarrow: false, font: { size: 10, color: css("--muted") } }); }
+  plot("vChart", [{ x: dx, y: dy, type: "scatter", mode: "lines", name: VM[m], line: { color: SERIES()[0], width: 1.8 }, hovertemplate: "%{y:.2f}" }],
+    { height: 380, showlegend: false, margin: { l: 60, r: 40, t: 24, b: 40 }, shapes, annotations: ann });
+}
+
 /* ============================== wiring ============================== */
-function currentTab() { return store.get("tab", "cat"); }
+function currentTab() { return store.get("tab", "today"); }
 function showTab(t) {
   document.querySelectorAll("nav.tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === "v-" + t));
   store.set("tab", t); rerender();
 }
-function rerender() { const t = currentTab(); (t === "cat" ? renderCategory : t === "amc" ? renderAmc : t === "cmp" ? renderCompare : t === "league" ? renderLeague : t === "idx" ? renderIndices : renderFund)(); }
+const RENDER = { today: () => renderToday(), cat: () => renderCategory(), roll: () => renderRolling(), amc: () => renderAmc(), cmp: () => renderCompare(), league: () => renderLeague(), idx: () => renderIndices(), val: () => renderVal(), fund: () => renderFund() };
+function rerender() { (RENDER[currentTab()] || RENDER.today)(); }
 function openFund(code) { S.fund = code; showTab("fund"); }
 function saveFilters() { store.set("filters", { plan: $("#fPlan").value, ac: fAc.value, cat: fCat.value, date: $("#fDate").value, me: $("#fME").checked, riskP: $("#fRiskP").value, riskF: $("#fRiskF").value, bench: $("#fBench").value, bmk: $("#fBmk").value, per: cPer.value, years: $("#cYears").value, risk: $("#cRisk").checked }); }
 function catOptions() {
@@ -1334,14 +1617,14 @@ async function init() {
   try { S.sum = await loadJSON("data/summary.json"); if (S.sum.version !== 2) throw new Error("Data files are from an older version - run the update once."); }
   catch (e) {
     $("main").innerHTML = `<div class="err"><h2>Could not load the fund data</h2><p>${location.protocol === "file:" ? "The dashboard was opened directly as a file; browsers block it from reading the data files that way." : esc(e.message)}</p>
-      ${HOSTED ? `<p>If you own this site: open the repository's <b>Actions</b> tab and run <b>Nightly NAV update</b>.</p>` : `<p><b>Fix:</b> double-click <code>Run_Update.bat</code>, then <code>Open_Dashboard.bat</code>.</p>`}</div>`;
+      ${HOSTED ? `<p>If you own this site: open the repository's <b>Actions</b> tab and run <b>Nightly NAV update</b>.</p>` : `<p><b>Fix:</b> run the update (<code>Run_Update.bat</code> or <code>python mf_update.py</code>), then open the dashboard through the local server (<code>Open_Dashboard.bat</code> or <code>python -m http.server 8765 --bind 127.0.0.1</code>).</p>`}</div>`;
     $("#asof").textContent = ""; $("#filters").style.display = "none"; return;
   }
   S.sum.funds.forEach(f => S.byCode.set(f.c, f));
   S.sum.categories.forEach(c => S.cats.set(c.id, c));
   $("#asof").textContent = `Latest NAV ${fmtD(S.sum.as_of)} · ${S.sum.funds.length.toLocaleString("en-IN")} schemes · ${S.sum.categories.length} categories`;
   const age = daysBetween(S.sum.as_of, iso(new Date())), stale = age > 4;
-  $("#fresh").innerHTML = `<span class="badge" title="Data updated ${S.sum.generated_at?.replace("T", " ")}"><span class="dot" style="background:${stale ? "var(--warn)" : "#0ca30c"}"></span>${stale ? `⚠ ${age} days old${HOSTED ? " – nightly update may have failed" : " – run Run_Update.bat"}` : "✓ Up to date"}</span>
+  $("#fresh").innerHTML = `<span class="badge" title="Data updated ${S.sum.generated_at?.replace("T", " ")}"><span class="dot" style="background:${stale ? "var(--warn)" : "#0ca30c"}"></span>${stale ? `⚠ ${age} days old${HOSTED ? " – nightly update may have failed" : " – run the update"}` : "✓ Up to date"}</span>
     <a class="badge" href="data/Fund_Returns.csv" download title="All funds' latest returns as CSV (opens in Excel)">⬇ All returns (CSV)</a>${(S.sum.benchmarks || []).length ? `
     <a class="badge" href="data/Index_Returns.csv" download title="All NSE indices' latest returns as CSV">⬇ Index returns (CSV)</a>` : ""}`;
   $("#foot").textContent = `Returns from AMFI NAVs (Growth option). Up to 1 year: absolute; above 1 year: CAGR = (NAV end / NAV start)^(365/days) − 1. Holidays use the previous NAV. Month-end mode: 1M = NAV on last day of month ÷ NAV on last day of previous month. Std dev annualised (√12 monthly, √252 daily). Beta = covariance(fund, benchmark) ÷ variance(benchmark). Max drawdown = worst fall from a previous peak within the risk period. Benchmarks: NSE Total Return Indices (niftyindices.com) for Equity categories (Large Cap: Nifty 100, Mid Cap: Nifty Midcap 150, Small Cap: Nifty Smallcap 250, other Equity: Nifty 500). Category average = simple average of funds' figures (category-average index for beta/charts; current funds only, so survivorship bias). Not investment advice.`;
@@ -1380,6 +1663,14 @@ async function init() {
   $("#cmpClear").onclick = () => { S.cmp = []; store.set("cmp", S.cmp); renderCompare(); };
   $("#cmpChips").onclick = e => { const b = e.target.closest("button[data-rm]"); if (!b) return; const rm = /^\d+$/.test(b.dataset.rm) ? +b.dataset.rm : b.dataset.rm; S.cmp = S.cmp.filter(x => x.c !== rm); store.set("cmp", S.cmp); renderCompare(); };
   $("#cmpBody").addEventListener("click", e => { const a = e.target.closest("a[data-fund]"); if (a) { e.preventDefault(); openFund(+a.dataset.fund); } });
+  // rolling, valuation
+  const RS = store.get("roll", {}); if (RS.w) $("#rWin").value = RS.w; if (RS.per != null) $("#rPer").value = RS.per; if (RS.full != null) $("#rFull").checked = RS.full;
+  ["#rWin", "#rPer", "#rFull"].forEach(id => $(id).onchange = renderRolling);
+  let rtmr; $("#rSearch").oninput = () => { clearTimeout(rtmr); rtmr = setTimeout(renderRolling, 200); };
+  $("#rCsv").onclick = () => tableToCsv($("#rTable"), `rolling_returns_${settings().end}.csv`);
+  const VS = store.get("val", {}); if (VS.m) $("#vMetric").value = VS.m; if (VS.w) $("#vWin").value = VS.w; if (VS.g != null) $("#vGrp").value = VS.g;
+  ["#vMetric", "#vWin", "#vGrp"].forEach(id => $(id).onchange = renderVal);
+  let vtmr; $("#vSearch").oninput = () => { clearTimeout(vtmr); vtmr = setTimeout(renderVal, 200); };
   // fund
   makePicker($("#fundPicker"), c => { S.fund = c; renderFund(); });
   $("#fundToCmp").onclick = () => { if (S.fund && addCompare(S.fund)) showTab("cmp"); };

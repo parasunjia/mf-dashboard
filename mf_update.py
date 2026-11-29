@@ -33,6 +33,9 @@ BENCHMARKS = {
 EQUITY_DEFAULT_BENCHMARK = "NIFTY 500"   # every other Equity category (Flexi, Focused, Contra, Value, ELSS, ...)
 BENCHMARK_HISTORY_FROM = "2005-04-01"    # index history is downloaded from this date (or the index's start, if later)
 BENCHMARK_WORKERS = 2                    # indices downloaded in parallel
+VALUATION = True                         # also download P/E, P/B, dividend yield of every NSE index (Market valuation tab)
+MOVERS_ASSET_CLASSES = ["Equity"]        # Today tab: top/bottom funds are picked from these asset classes
+KEY_INDICES = ["NIFTY 50", "NIFTY 100", "NIFTY 500", "NIFTY MIDCAP 150", "NIFTY SMALLCAP 250"]   # Today tab tiles
 
 # All NSE equity Total Return Indices: (index name, name NSE's download service expects, group, index base date)
 NSE_INDICES = [
@@ -220,6 +223,14 @@ import numpy as np
 import pandas as pd
 import requests
 
+# Company networks that inspect secure traffic re-sign it with their own certificate. Windows trusts it,
+# Python's built-in check may not. 'truststore' makes Python use the Windows certificate store (like the browser).
+try:
+    import truststore
+    truststore.inject_into_ssl()
+except Exception:
+    pass
+
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 DB_PATH = DATA / "mf.db"
@@ -228,6 +239,8 @@ log = logging.getLogger("mf")
 
 # ======================= 1. DATABASE =======================
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS val_history (index_name TEXT NOT NULL, vdate TEXT NOT NULL, pe REAL, pb REAL, dy REAL,
+  PRIMARY KEY (index_name, vdate)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bench_history (index_name TEXT NOT NULL, bdate TEXT NOT NULL, value REAL NOT NULL,
   PRIMARY KEY (index_name, bdate)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS schemes (
@@ -668,6 +681,153 @@ def bench_test():
             print(f"FAIL  {index:20s} {e}")
 
 
+# ======================= 3c. INDEX VALUATION (P/E, P/B, DIV YIELD) =======================
+NIFTY_PEPB_URLS = ["https://www.niftyindices.com/Backpage/getpepbHistoricaldataDBtoString",
+                   "https://www.niftyindices.com/Backpage.aspx/getpepbHistoricaldataDBtoString"]
+
+
+def _num(x):
+    try:
+        v = float(str(x).replace(",", "").strip())
+        return v if math.isfinite(v) and v > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_pepb(rows):
+    """NSE rows -> [(date, pe, pb, dy)]. Field names vary a little between site versions, so match loosely."""
+    out = []
+    for r in rows:
+        keys = {re.sub(r"[^a-z]", "", k.lower()): k for k in r}
+        dk = next((keys[k] for k in keys if "date" in k), None)
+        pe = next((keys[k] for k in ("pe", "peratio", "priceearning") if k in keys), None)
+        pb = next((keys[k] for k in ("pb", "pbratio", "pricebook") if k in keys), None)
+        dy = next((keys[k] for k in keys if k.startswith("div")), None)
+        if not dk:
+            continue
+        d = None
+        for fmt in ("%d %b %Y", "%d-%b-%Y", "%d %B %Y", "%Y-%m-%d", "%d-%m-%Y", "%d %b %y"):
+            try:
+                d = datetime.strptime(str(r[dk]).strip(), fmt).date()
+                break
+            except ValueError:
+                continue
+        vals = tuple(_num(r[k]) if k else None for k in (pe, pb, dy))
+        if d and any(v is not None for v in vals):
+            out.append((d.isoformat(), *vals))
+    return out
+
+
+def fetch_pepb(sess, index, start, end):
+    """Daily P/E, P/B and dividend yield for one index between two dates (inclusive)."""
+    api = api_name(index)
+    payload = json.dumps({"cinfo": json.dumps({"name": api, "startDate": start.strftime("%d-%b-%Y"),
+                                               "endDate": end.strftime("%d-%b-%Y"), "indexName": api})})
+    last = None
+    for url in NIFTY_PEPB_URLS:
+        try:
+            r = sess.post(url, data=payload, timeout=60)
+            if r.status_code != 200:
+                last = f"HTTP {r.status_code} from {url}"
+                continue
+            j = r.json()
+            if isinstance(j, dict) and "d" in j:
+                j = json.loads(j["d"]) if isinstance(j["d"], str) else j["d"]
+            if isinstance(j, list):
+                return _parse_pepb(j)
+            last = f"unexpected response from {url}: {str(j)[:120]}"
+        except ValueError:
+            last = f"{url} did not return data (probably a 'checking your browser' page)"
+        except Exception as e:
+            last = f"{type(e).__name__}: {str(e)[:150]}"
+    raise RuntimeError(last)
+
+
+def _download_val(index, last):
+    sess, today = _nifty_session(), date.today()
+    base = pd.Timestamp(_IDX.get(index, (None, None, BENCHMARK_HISTORY_FROM))[2])
+    first = max(base, pd.Timestamp(BENCHMARK_HISTORY_FROM)).date()
+    cur = (pd.Timestamp(last) - pd.Timedelta(days=10)).date() if last else first
+    rows, err = [], None
+    while cur <= today:
+        chunk_end = min((pd.Timestamp(cur) + pd.Timedelta(days=364)).date(), today)
+        try:
+            rows += fetch_pepb(sess, index, cur, chunk_end)
+        except Exception as e:
+            err = str(e)
+            break
+        cur = (pd.Timestamp(chunk_end) + pd.Timedelta(days=1)).date()
+        time.sleep(0.4)
+    return index, rows, err
+
+
+def step_valuation(con):
+    """Keep val_history up to date. Never stops the run; resumes an interrupted first download."""
+    names = list(_IDX)
+    last = dict(con.execute("SELECT index_name, MAX(vdate) FROM val_history GROUP BY index_name").fetchall())
+    todo = len([n for n in names if n not in last])
+    log.info("Updating P/E, P/B, dividend yield of %d NSE indices%s ...", len(names),
+             f" (first download of {todo} indices takes a while; it resumes if interrupted)" if todo > 20 else "")
+    failed = []
+    with ThreadPoolExecutor(max_workers=BENCHMARK_WORKERS) as ex:
+        futs = [ex.submit(_download_val, n, last.get(n)) for n in names]
+        for i, fut in enumerate(as_completed(futs), 1):
+            index, rows, err = fut.result()
+            if rows:
+                con.executemany("""INSERT INTO val_history VALUES (?,?,?,?,?) ON CONFLICT(index_name, vdate)
+                                   DO UPDATE SET pe=excluded.pe, pb=excluded.pb, dy=excluded.dy""",
+                                [(index, *r) for r in rows])
+                con.commit()
+            if err:
+                failed.append(index)
+                if len(failed) <= 3:
+                    log.warning("  valuation %s: download problem (%s)", index, err)
+            if i % 25 == 0 or i == len(names):
+                log.info("  valuation: %d / %d done (%d with problems)", i, len(names), len(failed))
+    lt = con.execute("SELECT MAX(vdate), COUNT(*) FROM val_history WHERE index_name='NIFTY 50'").fetchone()
+    log.info("Valuation NIFTY 50: %d values, latest %s", lt[1], lt[0])
+    log_run(con, "valuation", "ok" if not failed else "partial", None, f"failed={len(failed)}")
+
+
+def val_test():
+    """python mf_update.py --val-test : quick check that NSE valuation data downloads from this computer."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    sess, end = _nifty_session(), date.today()
+    for index in ["NIFTY 50", "NIFTY 500", "NIFTY MIDCAP 150", "NIFTY SMALLCAP 250", "NIFTY BANK"]:
+        try:
+            rows = sorted(fetch_pepb(sess, index, end - pd.Timedelta(days=30), end))
+            print(f"{'OK  ' if rows else 'EMPTY'}  {index:20s} {len(rows)} values, newest (date, P/E, P/B, Div yield) = {rows[-1] if rows else '-'}")
+            if not rows:                       # show what NSE sent, to adjust the parser if the site changed
+                api = api_name(index)
+                cinfo = json.dumps({"name": api, "startDate": (end - pd.Timedelta(days=30)).strftime("%d-%b-%Y"),
+                                    "endDate": end.strftime("%d-%b-%Y"), "indexName": api})
+                r = sess.post(NIFTY_PEPB_URLS[0], data=json.dumps({"cinfo": cinfo}), timeout=60)
+                print("      NSE replied:", r.status_code, r.text[:300])
+        except Exception as e:
+            print(f"FAIL  {index:20s} {e}")
+
+
+VAL_WINDOWS = {"5Y": 5, "10Y": 10, "C21": "2021-03-31", "ALL": None}   # C21 = since NSE moved to consolidated earnings
+
+
+def val_stats(s, as_of, win):
+    """Stats of one valuation series (pd.Series, date index) for the window ending at the latest value <= as_of."""
+    s = s[s.index <= as_of].dropna()
+    if s.empty:
+        return None
+    cur_d, cur = s.index[-1], float(s.iloc[-1])
+    w = VAL_WINDOWS[win]
+    start = (cur_d - pd.DateOffset(years=w)) if isinstance(w, int) else (pd.Timestamp(w) if w else s.index[0])
+    h = s[s.index >= start]
+    if len(h) < 20:
+        return None
+    sd = float(h.std(ddof=1))
+    return {"avg": round(float(h.mean()), 3), "med": round(float(h.median()), 3), "sd": round(sd, 3),
+            "min": round(float(h.min()), 3), "max": round(float(h.max()), 3),
+            "pct": round(float((h < cur).mean() * 100), 1), "z": round((cur - float(h.mean())) / sd, 2) if sd > 0 else None,
+            "from": h.index[0].date().isoformat(), "n": int(len(h))}
+
+
 # ======================= 4. RETURN CALCULATIONS =======================
 # The dashboard recalculates everything in the browser for any as-on date; these Python
 # versions produce Fund_Returns.csv and are the reference the browser maths is tested against.
@@ -706,6 +866,21 @@ def trailing_return(s, as_of, period):
         return None
     r = n1 / n0 - 1
     return r if (period in ABSOLUTE_PERIODS or days <= DAYS_IN_YEAR) else cagr(r, days)
+
+
+def quick_moves(s):
+    """Latest-day snapshot of one series: 1-day, 1-week, month-to-date, year-to-date (absolute), measured from
+    the series' own latest date (equity funds and indices have no weekend NAVs; liquid funds do)."""
+    s = s.dropna()
+    if len(s) < 2:
+        return None
+    d1, v1 = s.index[-1], float(s.iloc[-1])
+    prev_me = d1.replace(day=1) - pd.Timedelta(days=1)
+    out = {"date": d1.date().isoformat(), "prev": s.index[-2].date().isoformat(), "v": round(v1, 4),
+           "d1": v1 / float(s.iloc[-2]) - 1}
+    for k, start in (("w1", d1 - pd.Timedelta(days=7)), ("mtd", prev_me), ("ytd", pd.Timestamp(d1.year - 1, 12, 31))):
+        out[k] = None if s.index[0] > start else v1 / nav_on_or_before(s, start)[1] - 1
+    return out
 
 
 def calendar_returns(s, as_of):
@@ -771,6 +946,73 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
+def _r(x, nd=6):
+    return None if x is None or not math.isfinite(x) else round(float(x), nd)
+
+
+def build_today(con, movers, cat_list, as_of):
+    """data/today.json: latest-day movers (MOVERS_ASSET_CLASSES), category month-to-date, key index moves."""
+    pool = [m for m in movers if m["ac"] in MOVERS_ASSET_CLASSES]
+    ref = pd.Series([m["date"] for m in pool]).mode().max() if pool else as_of.date().isoformat()
+    month = ref[:7]
+    funds = [{"c": m["c"], "pl": m["pl"], "cat": m["cat"], "prev": m["prev"],
+              "d1": _r(m["d1"]), "w1": _r(m["w1"]), "mtd": _r(m["mtd"])} for m in pool if m["date"] == ref]
+    acs = {c["id"]: c["ac"] for c in cat_list}
+    cats = []
+    for (cid, pl), g in pd.DataFrame(movers).groupby(["cat", "pl"]) if movers else []:
+        g = g[g["date"].str.slice(0, 7) == month]
+        vals = [v for v in g["mtd"] if v is not None and math.isfinite(v)]
+        d1 = [v for v, d in zip(g["d1"], g["date"]) if d == ref and math.isfinite(v)]
+        if len(vals) >= 2:
+            cats.append({"id": cid, "ac": acs.get(cid), "pl": pl, "n": len(vals), "mtd": _r(float(np.mean(vals))),
+                         "d1": _r(float(np.mean(d1))) if len(d1) >= 2 else None})
+    idx_rows = []
+    for index in KEY_INDICES:
+        b = pd.read_sql_query("SELECT bdate, value FROM bench_history WHERE index_name=? AND bdate<=? ORDER BY bdate",
+                              con, params=(index, as_of.date().isoformat()))
+        if b.empty:
+            continue
+        q = quick_moves(pd.Series(b["value"].to_numpy(), index=pd.to_datetime(b["bdate"])))
+        if q:
+            idx_rows.append({"id": index, "label": bench_label(index), "date": q["date"], "v": round(q["v"], 2),
+                             **{k: _r(q[k]) for k in ("d1", "w1", "mtd", "ytd")}})
+    _write_json(DATA / "today.json", {"as_of": ref, "month": month, "movers_ac": MOVERS_ASSET_CLASSES,
+                                      "funds": funds, "cats": cats, "indices": idx_rows})
+    log.info("Today panel: %d %s funds on %s, %d category averages", len(funds), "/".join(MOVERS_ASSET_CLASSES), ref, len(cats))
+
+
+def build_valuation(con, as_of_s):
+    """data/valuation/<index>.json (daily P/E, P/B, div yield) + data/valuation.json (current value vs history)."""
+    df = pd.read_sql_query("SELECT * FROM val_history WHERE vdate<=? ORDER BY index_name, vdate", con, params=(as_of_s,))
+    vdir = DATA / "valuation"
+    vdir.mkdir(exist_ok=True)
+    out = []
+    for index, g in df.groupby("index_name", sort=False):
+        if len(g) < 20:
+            continue
+        g = g.set_index(pd.to_datetime(g["vdate"]))
+        bid = re.sub(r"[^a-z0-9]+", "_", index.lower()).strip("_")
+        _write_json(vdir / f"{bid}.json", {"id": index, "label": bench_label(index).replace(" TRI", ""),
+                                            "dates": g["vdate"].tolist(),
+                                            **{m: [_r(v, 2) for v in g[m]] for m in ("pe", "pb", "dy")}})
+        ent = {"id": index, "label": bench_label(index).replace(" TRI", ""), "group": _IDX.get(index, (None, "Broad market"))[1],
+               "file": f"valuation/{bid}.json", "first": g["vdate"].iloc[0], "stats": {}}
+        for m in ("pe", "pb", "dy"):
+            sm = g[m].dropna()
+            if sm.empty:
+                continue
+            ent[m] = _r(float(sm.iloc[-1]), 2)
+            ent[m + "_date"] = sm.index[-1].date().isoformat()
+            ent["stats"][m] = {w: val_stats(sm, pd.Timestamp(as_of_s), w) for w in VAL_WINDOWS}
+        out.append(ent)
+    order = {n: i for i, n in enumerate(_IDX)}
+    out.sort(key=lambda e: order.get(e["id"], 999))
+    _write_json(DATA / "valuation.json", {"as_of": as_of_s, "indices": out})
+    if out:
+        log.info("Valuation data: %d indices", len(out))
+    return len(out)
+
+
 def step_build(con):
     t0 = time.time()
     nav_dir = DATA / "nav"
@@ -784,6 +1026,7 @@ def step_build(con):
     log.info("Calculating returns as of %s ...", as_of_s)
     con.execute("DELETE FROM nav_flags")
     funds, cats, csv, inactive = [], {}, [], set()
+    movers, cat_mtd = [], []
 
     for (cat_id, plan), g in schemes.groupby(["category_id", "plan"]):
         pc = PLAN_CODE.get(plan)
@@ -816,6 +1059,9 @@ def step_build(con):
             funds.append({"c": int(c), "n": name, "fn": m["scheme_name"], "amc": m["amc"], "cat": cat_id, "pl": pc,
                           "inc": s.index[0].date().isoformat(), "last": s.index[-1].date().isoformat(),
                           "nav": _n(s.iloc[-1], 4)})
+            qm = quick_moves(s)
+            if qm and (as_of - pd.Timestamp(qm["date"])).days <= 5:
+                movers.append({"c": int(c), "ac": ac, "cat": cat_id, "pl": pc, **qm})
             tr = {p: trailing_return(s, as_of, p) for p in TRAILING_PERIODS}
             cy = calendar_returns(s, as_of)
             csv.append({"Scheme Code": int(c), "Fund": name, "Plan": plan, "AMC": m["amc"], "Asset Class": ac,
@@ -864,11 +1110,14 @@ def step_build(con):
             c["bench"] = None
     if not benches:
         log.warning("No benchmark data available yet - the dashboard will compare with category averages only.")
+    build_today(con, movers, cat_list, as_of)
+    n_val = build_valuation(con, as_of_s)
     _write_json(DATA / "summary.json", {
         "version": 2, "as_of": as_of_s, "generated_at": datetime.now().isoformat(timespec="seconds"),
         "periods": TRAILING_PERIODS, "days_in_year": DAYS_IN_YEAR,
         "asset_classes": sorted({c["ac"] for c in cat_list}),
-        "categories": cat_list, "funds": funds, "inactive_count": len(inactive), "benchmarks": benches})
+        "categories": cat_list, "funds": funds, "inactive_count": len(inactive), "benchmarks": benches,
+        "has_today": True, "has_valuation": n_val > 0})
     try:
         pd.DataFrame(csv).to_csv(DATA / "Fund_Returns.csv", index=False)
         if idx_csv:
@@ -921,10 +1170,25 @@ def make_demo_navall(seed=7):
     return "\n".join(lines), hist, bench
 
 
+def make_demo_valuation(bench, seed=11):
+    """Synthetic P/E, P/B, dividend yield that move with the demo index levels."""
+    rng, out = np.random.default_rng(seed), {}
+    for i, (name, rows) in enumerate(bench.items()):
+        lv = np.log(np.array([v for _, v in rows]))
+        earn = np.log(lv[0]) + np.linspace(0, lv[-1] - lv[0] - 0.05, len(lv)) + np.cumsum(rng.normal(0, 0.004, len(lv)))
+        pe = (18 + i % 5) * np.exp(lv - lv[0] - (earn - earn[0]))
+        out[name] = [(d, round(float(p), 2), round(float(p / (6.5 + i % 3)), 2), round(float(28 / p), 2) if p else None)
+                     for (d, _), p in zip(rows, pe)]
+    return out
+
+
 # ======================= RUN =======================
 def main():
     if "--bench-test" in sys.argv:
         bench_test()
+        return
+    if "--val-test" in sys.argv:
+        val_test()
         return
     DATA.mkdir(exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S",
@@ -940,6 +1204,8 @@ def main():
             save_navs(con, hist)
             for name, rows in bench.items():
                 con.executemany("INSERT OR REPLACE INTO bench_history VALUES (?,?,?)", [(name, d, v) for d, v in rows])
+            for name, rows in make_demo_valuation(bench).items():
+                con.executemany("INSERT OR REPLACE INTO val_history VALUES (?,?,?,?,?)", [(name, *r) for r in rows])
             con.executemany("INSERT OR REPLACE INTO history_done VALUES (?, 'done', 0, '')",
                             [(c,) for c in {h[0] for h in hist}])
             con.commit()
@@ -947,6 +1213,11 @@ def main():
             gapped = step_daily(con, get_navall_text())
             step_history(con, gapped)
             step_benchmarks(con)
+            if VALUATION:
+                try:
+                    step_valuation(con)
+                except Exception as e:                 # valuation is optional: never stop the update for it
+                    log.warning("Valuation download skipped: %s", e)
             missing = con.execute("""SELECT COUNT(*) FROM schemes s JOIN history_done h USING (scheme_code)
                                      WHERE s.in_universe=1 AND h.status='failed'""").fetchone()[0]
             if missing:

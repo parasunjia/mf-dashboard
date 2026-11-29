@@ -1,10 +1,11 @@
 # Mutual Fund Performance Dashboard
 
-Self-updating dashboard of Indian mutual fund returns (Direct plan, Growth option).
+Self-updating dashboard of Indian mutual fund returns (Direct and Regular plans, Growth option).
 
 * **Data:** daily NAVs from AMFI (NAVAll.txt); NAV history from api.mfapi.in (the source mftool uses)
 * **Updates:** automatically every weekday night via GitHub Actions (`.github/workflows/update.yml`)
-* **Views:** category rankings with quartiles · compare up to 8 funds over any period · fund details with monthly heatmap and rolling returns
+* **Benchmarks and valuation:** NSE Total Return Indices and P/E, P/B, dividend yield of 153 NSE equity indices (niftyindices.com)
+* **Views:** Today (daily movers, category month-to-date, key indices) · category rankings with quartiles · rolling returns (1Y/3Y/5Y, daily windows) · AMC view · compare up to 8 funds or indices · category league · NSE indices · market valuation · fund details
 
 ## Files
 | File | What it does |
@@ -15,7 +16,7 @@ Self-updating dashboard of Indian mutual fund returns (Direct plan, Growth optio
 | `requirements.txt` | Python libraries needed |
 
 ## Return conventions
-Up to 1 year: absolute. Above 1 year: CAGR, (NAV₁/NAV₀)^(365.25/days) − 1. Holidays use the previous NAV.
+Up to 1 year: absolute. Above 1 year: CAGR, (NAV₁/NAV₀)^(365/days) − 1. Holidays use the previous NAV.
 Funds younger than a period show "–". Category average = equal-weighted index of current funds.
 
 *Past performance is not a guide to future returns. Not investment advice.*
