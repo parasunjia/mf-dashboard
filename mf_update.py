@@ -453,6 +453,10 @@ def fetch_history(code, attempts=5):
             if r.status_code >= 400:
                 raise LookupError(f"HTTP {r.status_code} - scheme not available on {HISTORY_URL.split('/mf')[0]}")
             data = r.json().get("data") or []
+            if not data and i < 2:               # an empty reply is usually the server being busy - try again
+                last = "empty reply"
+                time.sleep([5, 15][i])
+                continue
             rows = []
             for item in data:
                 try:
@@ -474,7 +478,10 @@ def fetch_history(code, attempts=5):
 def step_history(con, extra_codes=()):
     todo = [c for (c,) in con.execute(
         """SELECT s.scheme_code FROM schemes s LEFT JOIN history_done h USING (scheme_code)
-           WHERE s.in_universe=1 AND (h.status IS NULL OR h.status='failed')""")]
+           WHERE s.in_universe=1 AND (h.status IS NULL OR h.status IN ('failed', 'empty')
+                 OR (h.status='done' AND h.rows < 30 AND date(h.at) < date('now', '-6 days'))
+                 OR (SELECT COUNT(*) FROM nav_history n WHERE n.scheme_code=s.scheme_code) < 30
+                    AND (h.at IS NULL OR date(h.at) < date('now', '-6 days')))""")]
     todo = sorted(set(todo) | set(extra_codes))
     if not todo:
         return
@@ -718,9 +725,20 @@ def _parse_pepb(rows):
     return out
 
 
-def fetch_pepb(sess, index, start, end):
+def _val_names(index):
+    """Spellings NSE may use for an index in its valuation data (it differs from the TRI name for some)."""
+    api, out = api_name(index), []
+    for n in (api, index):
+        for v in (n, n.replace("SMALLCAP", "SMLCAP"), n.replace("SMLCAP", "SMALLCAP"), n.replace("MIDSMALLCAP", "MIDSML"),
+                  n.replace("MIDCAP SELECT", "MID SELECT"), n.replace("MIDSML", "MIDSMALLCAP")):
+            if v not in out:
+                out.append(v)
+    return out
+
+
+def fetch_pepb(sess, index, start, end, api=None):
     """Daily P/E, P/B and dividend yield for one index between two dates (inclusive)."""
-    api = api_name(index)
+    api = api or api_name(index)
     payload = json.dumps({"cinfo": json.dumps({"name": api, "startDate": start.strftime("%d-%b-%Y"),
                                                "endDate": end.strftime("%d-%b-%Y"), "indexName": api})})
     last = None
@@ -748,11 +766,22 @@ def _download_val(index, last):
     base = pd.Timestamp(_IDX.get(index, (None, None, BENCHMARK_HISTORY_FROM))[2])
     first = max(base, pd.Timestamp(BENCHMARK_HISTORY_FROM)).date()
     cur = (pd.Timestamp(last) - pd.Timedelta(days=10)).date() if last else first
-    rows, err = [], None
+    rows, err, api = [], None, None
+    for name in _val_names(index):                     # find the spelling NSE uses (probe the last 45 days)
+        try:
+            if fetch_pepb(sess, index, today - pd.Timedelta(days=45), today, name):
+                api = name
+                break
+        except Exception as e:
+            err = str(e)
+        time.sleep(0.3)
+    if not api:
+        return index, [], err or "NSE has no recent P/E data under any known name"
+    err = None
     while cur <= today:
         chunk_end = min((pd.Timestamp(cur) + pd.Timedelta(days=364)).date(), today)
         try:
-            rows += fetch_pepb(sess, index, cur, chunk_end)
+            rows += fetch_pepb(sess, index, cur, chunk_end, api)
         except Exception as e:
             err = str(e)
             break
@@ -784,6 +813,11 @@ def step_valuation(con):
                     log.warning("  valuation %s: download problem (%s)", index, err)
             if i % 25 == 0 or i == len(names):
                 log.info("  valuation: %d / %d done (%d with problems)", i, len(names), len(failed))
+    have = {r[0] for r in con.execute("SELECT DISTINCT index_name FROM val_history")}
+    none = [n for n in names if n not in have]
+    if none:
+        log.info("  no valuation data from NSE for %d indices (e.g. %s) - they are left out of the valuation tab",
+                 len(none), ", ".join(none[:4]))
     lt = con.execute("SELECT MAX(vdate), COUNT(*) FROM val_history WHERE index_name='NIFTY 50'").fetchone()
     log.info("Valuation NIFTY 50: %d values, latest %s", lt[1], lt[0])
     log_run(con, "valuation", "ok" if not failed else "partial", None, f"failed={len(failed)}")
@@ -795,8 +829,14 @@ def val_test():
     sess, end = _nifty_session(), date.today()
     for index in ["NIFTY 50", "NIFTY 500", "NIFTY MIDCAP 150", "NIFTY SMALLCAP 250", "NIFTY BANK"]:
         try:
-            rows = sorted(fetch_pepb(sess, index, end - pd.Timedelta(days=30), end))
-            print(f"{'OK  ' if rows else 'EMPTY'}  {index:20s} {len(rows)} values, newest (date, P/E, P/B, Div yield) = {rows[-1] if rows else '-'}")
+            rows, used = [], None
+            for name in _val_names(index):
+                rows = sorted(fetch_pepb(sess, index, end - pd.Timedelta(days=30), end, name))
+                if rows:
+                    used = name
+                    break
+            print(f"{'OK  ' if rows else 'EMPTY'}  {index:20s} {len(rows)} values, newest (date, P/E, P/B, Div yield) = {rows[-1] if rows else '-'}"
+                  + (f"  [NSE name: {used}]" if used and used != index else ""))
             if not rows:                       # show what NSE sent, to adjust the parser if the site changed
                 api = api_name(index)
                 cinfo = json.dumps({"name": api, "startDate": (end - pd.Timedelta(days=30)).strftime("%d-%b-%Y"),
@@ -1219,10 +1259,10 @@ def main():
                 except Exception as e:                 # valuation is optional: never stop the update for it
                     log.warning("Valuation download skipped: %s", e)
             missing = con.execute("""SELECT COUNT(*) FROM schemes s JOIN history_done h USING (scheme_code)
-                                     WHERE s.in_universe=1 AND h.status='failed'""").fetchone()[0]
+                                     WHERE s.in_universe=1 AND h.status IN ('failed', 'empty')""").fetchone()[0]
             if missing:
                 log.warning("NOTE: %d funds still have no history, so their returns will be blank. "
-                            "Run Run_Update.bat again to retry them.", missing)
+                            "They are retried automatically on the next run.", missing)
         step_build(con)
         log.info("All done. Data is in: %s", DATA)
     except Exception as e:
