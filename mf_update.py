@@ -307,12 +307,14 @@ def parse_navall(text):
                 continue                       # 'N.A.' NAVs etc.
             if nav <= 0:
                 continue
+            plan = option = None
             if has_plan_cols and len(p) >= 8:
                 name, plan, option = ";".join(p[3:-4]).strip(), p[-4].strip(), p[-3].strip()
                 full = " - ".join(x for x in (name, plan, option) if x)
             else:
-                full = ";".join(p[3:-2]).strip()
-            out.append(dict(scheme_code=int(p[0]), scheme_name=full,
+                name = full = ";".join(p[3:-2]).strip()
+            out.append(dict(scheme_code=int(p[0]), scheme_name=full, base_name=name, amfi_plan=plan, amfi_option=option,
+                            isin_reinv=p[2].strip() if len(p) > 2 else "-",
                             nav=nav, nav_date=d, scheme_type=stype, section=section, amc=amc))
         elif ";" in line:
             continue
@@ -340,6 +342,8 @@ def _only_planopt(text):
 def clean_name(name):
     """'HDFC Flexi Cap Fund - Growth Option - Direct Plan' -> 'HDFC Flexi Cap Fund'"""
     s = re.sub(r"\s*\(existing number of segregated portfolios?[^)]*\)", "", name or "", flags=re.I)
+    # keep hyphens inside names ("Long-Short", "Ex-Top 100", "Equal-Weight"); split only before plan/option words
+    s = re.sub(r"(?<=[A-Za-z0-9])-(?=([A-Za-z0-9]+))", lambda m: "-" if _only_planopt(m.group(1)) else "\u2011", s)
     s = re.sub(r"\(([^)]*)\)", lambda m: "" if _only_planopt(m.group(1)) else m.group(0), s)
     keep = [p for p in (x.strip() for x in re.split(r"\s*[-–]\s*", s)) if p and not _only_planopt(p)]
     if not keep:
@@ -347,10 +351,109 @@ def clean_name(name):
     out = " - ".join(keep)
     out = re.sub(r"(\s+(direct|regular)(\s+plan)?(\s+growth(\s+(plan|option))?)?)+\s*$", "", out, flags=re.I)
     out = re.sub(r"\s+(growth(\s+(plan|option))?)\s*$", "", out, flags=re.I)
-    return re.sub(r"\s{2,}", " ", out).strip(" -")
+    return re.sub(r"\s{2,}", " ", out).strip(" -").replace("\u2011", "-")
 
 
-def classify(rec):
+# ---- AMFI section headings -> one consistent (asset class, category) ----
+# AMFI's file mixes current SEBI headings ("Debt Scheme - Banking and PSU Fund") with older ones that some
+# AMCs still use ("Income/Debt Oriented Schemes - Banking and PSU Debt Fund", "Equity Schemes - Sectoral Fund",
+# plain "Income", "Gilt", "Growth"). Without mapping, the same kind of fund lands in look-alike categories.
+_AC_RULES = [(r"^(debt|income/debt oriented|income|gilt|liquid|money market)\b", "Debt"),
+             (r"^(equity|growth|elss)\b", "Equity"), (r"^(hybrid|balanced)\b", "Hybrid"),
+             (r"^solution oriented\b", "Solution Oriented"),
+             (r"^(other|index funds|exchange traded|fund of funds|overseas fund of funds|life cycle)\b", "Other")]
+_PRIMARY_AC = re.compile(r"^(debt|equity|hybrid|solution oriented|other) scheme$", re.I)
+_CAT_ALIASES = {
+    "Debt": {"banking and psu debt": "banking and psu", "dynamic term": "dynamic bond", "floating interest rates": "floater",
+             "10 year constant maturity gilt": "gilt with 10 year constant duration", "medium term": "medium duration",
+             "medium to long term": "medium to long duration", "long term": "long duration", "short term": "short duration",
+             "ultra short term": "ultra short duration", "ultra short to short term": "low duration"},
+    "Equity": {"elss tax saver": "elss", "sectoral": "sectoral thematic", "thematic": "sectoral thematic"},
+    "Hybrid": {"balanced advantage dynamic asset allocation": "dynamic asset allocation or balanced advantage",
+               "balanced advantage": "dynamic asset allocation or balanced advantage"},
+    "Other": {"fund of funds scheme domestic": "fof domestic", "fund of funds investing overseas": "fof overseas",
+              "equity etf": "other etfs", "debt etf": "other etfs", "hybrid etf": "other etfs", "silver etf": "other etfs",
+              "other etf": "other etfs", "etfs investing overseas": "other etfs"},
+}
+_DISPLAY = {"banking and psu": "Banking and PSU", "dynamic bond": "Dynamic Bond", "floater": "Floater", "gilt": "Gilt",
+            "gilt with 10 year constant duration": "Gilt with 10 year Constant Duration", "medium duration": "Medium Duration",
+            "medium to long duration": "Medium to Long Duration", "long duration": "Long Duration", "short duration": "Short Duration",
+            "ultra short duration": "Ultra Short Duration", "low duration": "Low Duration", "liquid": "Liquid", "overnight": "Overnight",
+            "money market": "Money Market", "corporate bond": "Corporate Bond", "credit risk": "Credit Risk", "elss": "ELSS",
+            "sectoral thematic": "Sectoral/ Thematic", "dynamic asset allocation or balanced advantage": "Dynamic Asset Allocation or Balanced Advantage",
+            "fof domestic": "FoF Domestic", "fof overseas": "FoF Overseas", "other etfs": "Other ETFs", "index": "Index Funds"}
+_NAME_RULES = {   # used when the heading is too vague (plain "Income", "Gilt", "Growth", debt "Sectoral")
+    "Debt": [(r"banking\s*(and|&)\s*psu", "banking and psu"), (r"corporate bond", "corporate bond"), (r"credit risk", "credit risk"),
+             (r"dynamic bond", "dynamic bond"), (r"floater|floating", "floater"),
+             (r"gilt.*(10\s*-?\s*y(ea)?r|constant)|(10\s*-?\s*y(ea)?r|constant).*gilt", "gilt with 10 year constant duration"),
+             (r"gilt", "gilt"), (r"overnight", "overnight"), (r"liquid", "liquid"), (r"money market", "money market"),
+             (r"ultra short", "ultra short duration"), (r"low duration", "low duration"), (r"short (duration|term)", "short duration"),
+             (r"medium\s*(to|-)\s*long", "medium to long duration"), (r"medium (duration|term)", "medium duration"),
+             (r"long (duration|term)", "long duration")],
+    "Equity": [(r"flexi\s*cap", "flexi cap"), (r"large\s*(and|&)\s*mid\s*cap", "large and mid cap"), (r"multi\s*cap", "multi cap"),
+               (r"mid\s*cap", "mid cap"), (r"small\s*cap", "small cap"), (r"large\s*cap|blue\s*chip", "large cap"),
+               (r"focused", "focused"), (r"contra", "contra"), (r"dividend yield", "dividend yield"), (r"\belss\b|tax saver", "elss"),
+               (r"\bvalue\b", "value")],
+}
+
+
+def _key(text):
+    t = re.sub(r"&", " and ", (text or "").lower())
+    t = re.sub(r"(\d+)\s*-\s*year", r"\1 year", t)
+    t = re.sub(r"\b(funds?|schemes?)\b", " ", t)
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", t)).strip()
+
+
+def _split_section(sec):
+    sec = (sec or "Unclassified").replace("*", "").strip()
+    ac_raw, cat_raw = (sec.split(" - ", 1) + [""])[:2] if " - " in sec else (sec, "")
+    return ac_raw.strip(), cat_raw.strip()
+
+
+def _asset_class(ac_raw):
+    k = ac_raw.lower()
+    for pat, ac in _AC_RULES:
+        if re.match(pat, k):
+            return ac
+    return re.sub(r"\s+Schemes?$", "", ac_raw, flags=re.I)
+
+
+def primary_categories(recs):
+    """Category names used under the current SEBI headings, keyed by (asset class, key)."""
+    out = {}
+    for r in recs:
+        ac_raw, cat_raw = _split_section(r["section"])
+        if _PRIMARY_AC.match(ac_raw) and cat_raw:
+            out.setdefault((_asset_class(ac_raw), _key(cat_raw)), re.sub(r"\s+Fund$", "", cat_raw, flags=re.I))
+    return out
+
+
+def canonical_section(section, name, primary):
+    ac_raw, cat_raw = _split_section(section)
+    ac = _asset_class(ac_raw)
+    if _PRIMARY_AC.match(ac_raw) and cat_raw:                       # current SEBI heading: use as is
+        return ac, re.sub(r"\s+Fund$", "", cat_raw, flags=re.I)
+    if ac_raw.lower().startswith("index funds"):
+        k = "index"
+    elif cat_raw:
+        aliases = {_key(a): t for a, t in _CAT_ALIASES.get(ac, {}).items()}
+        k = aliases.get(_key(cat_raw), _key(cat_raw))
+    else:                                                           # bare heading: "Income", "Gilt", "Growth", "ELSS"
+        k = {"gilt": "gilt", "elss": "elss", "liquid": "liquid", "money market": "money market"}.get(ac_raw.lower(), "")
+    vague = (ac == "Debt" and k in ("", "income", "sectoral", "gilt")) or (ac == "Equity" and k in ("", "growth"))
+    if vague:                                                       # let the fund's own name decide
+        for pat, target in _NAME_RULES.get(ac, []):
+            if re.search(pat, name or "", re.I):
+                k = target
+                break
+        else:
+            k = "gilt" if k == "gilt" else ""
+    if not k:
+        return ac, f"Other {ac}"
+    return ac, primary.get((ac, k)) or _DISPLAY.get(k) or re.sub(r"\s+Fund$", "", cat_raw, flags=re.I) or k.title()
+
+
+def classify(rec, primary=None):
     name = rec["scheme_name"]
     rec["plan"] = "Direct" if re.search(r"\bdirect\b|\bdir\b", name, re.I) else "Regular"
     if IDCW_RE.search(name):
@@ -361,13 +464,10 @@ def classify(rec):
         rec["option"] = "Growth"
     else:
         rec["option"] = "Other"
-    sec = rec["section"] or "Unclassified"
-    ac, cat = sec.split(" - ", 1) if " - " in sec else (sec, sec)
-    rec["asset_class"] = re.sub(r"\s+Schemes?$", "", ac.strip(), flags=re.I)
-    rec["category"] = re.sub(r"\s+Fund$", "", cat.strip(), flags=re.I)
+    rec["asset_class"], rec["category"] = canonical_section(rec["section"], rec.get("base_name") or name, primary or {})
     rec["category_id"] = re.sub(r"[^a-z0-9]+", "_", f"{rec['asset_class']}_{rec['category']}".lower()).strip("_")
     lname = re.sub(r"\(existing number of segregated portfolios?[^)]*\)", "", name.lower())
-    rec["in_universe"] = int(rec["scheme_type"] in SCHEME_TYPES and rec["plan"] in PLANS
+    rec["in_universe"] = int(not rec.get("force_out") and rec["scheme_type"] in SCHEME_TYPES and rec["plan"] in PLANS
                              and rec["option"] in OPTIONS and rec["asset_class"] not in EXCLUDE_ASSET_CLASSES
                              and not any(w in lname for w in EXCLUDE_NAME_WORDS))
     return rec
@@ -406,8 +506,66 @@ def get_navall_text():
                        " in your browser, save it as NAVAll.txt in this folder, and run again.")
 
 
+MFAPI_LIST_URL = "https://api.mfapi.in/mf"
+_PO_WORDS = re.compile(r"\b(direct|regular|growth|idcw|dividend|bonus|payout|reinvest\w*)\b", re.I)
+
+
+def fill_missing_plan_option(recs, use_mfapi=True):
+    """Some AMCs leave AMFI's Plan and Option columns blank (e.g. 'Motilal Oswal Midcap Fund;;;122.48').
+    The name alone then cannot say Direct/Regular or Growth/IDCW. Fill it in:
+      1. if the same scheme also has rows with the plan filled in, a blank-plan row is an old/legacy plan -> left out
+      2. else take the full scheme name from mfapi.in's scheme list (it still carries 'Direct Plan - Growth' etc.)
+      3. else infer: rows without a reinvestment ISIN are Growth; of two such rows, the higher NAV is Direct
+         (Direct plans have lower costs, so their NAV is always higher than the Regular plan of the same fund)."""
+    blank = [r for r in recs if r.get("amfi_plan") is not None and (not r["amfi_plan"] or not r["amfi_option"])]
+    if not blank:
+        return
+    groups = {}
+    for r in recs:
+        groups.setdefault((r["base_name"].lower(), r["section"]), []).append(r)
+    names = {}
+    try:
+        if not use_mfapi:
+            raise LookupError("not used for SIF")
+        resp = requests.get(MFAPI_LIST_URL, timeout=90, headers={"User-Agent": "Mozilla/5.0 (personal MF dashboard)"})
+        resp.raise_for_status()
+        names = {int(x["schemeCode"]): x["schemeName"] for x in resp.json() if str(x.get("schemeCode", "")).isdigit()}
+    except Exception as e:
+        if use_mfapi:
+            log.warning("Could not read the scheme list from mfapi.in (%s) - using ISIN/NAV rules for %d rows", e, len(blank))
+    fixed = {"legacy": 0, "mfapi": 0, "inferred": 0, "unknown": 0}
+    todo_infer = {}
+    for r in blank:
+        g = groups[(r["base_name"].lower(), r["section"])]
+        if not r["amfi_plan"] and any(x["amfi_plan"] for x in g):
+            r["force_out"] = True
+            fixed["legacy"] += 1
+            continue
+        alt = names.get(r["scheme_code"], "")
+        if alt and _PO_WORDS.search(alt):
+            r["scheme_name"] = alt
+            fixed["mfapi"] += 1
+        else:
+            todo_infer.setdefault((r["base_name"].lower(), r["section"]), []).append(r)
+    for rows in todo_infer.values():
+        growth = sorted([r for r in rows if r["isin_reinv"] in ("", "-")], key=lambda r: r["nav"])
+        if len(growth) == 2 and growth[0]["nav"] != growth[1]["nav"]:
+            for r, pl in zip(growth, ("Regular Plan", "Direct Plan")):
+                r["scheme_name"] = f"{r['base_name']} - {pl} - Growth"
+                fixed["inferred"] += 1
+            rows = [r for r in rows if r not in growth]
+        for r in rows:
+            r["force_out"] = True
+            fixed["unknown"] += 1
+    log.info("AMFI rows with blank Plan/Option: %d - named from mfapi.in %d, inferred %d, legacy plans left out %d, "
+             "could not identify %d", len(blank), fixed["mfapi"], fixed["inferred"], fixed["legacy"], fixed["unknown"])
+
+
 def step_daily(con, text):
-    recs = [classify(r) for r in parse_navall(text)]
+    recs = parse_navall(text)
+    fill_missing_plan_option(recs)
+    primary = primary_categories(recs)
+    recs = [classify(r, primary) for r in recs]
     nav_date = max(r["nav_date"] for r in recs)
     (DATA / "NAVAll_latest.txt").write_text(text, encoding="utf-8")
     prev_last = dict(con.execute("SELECT scheme_code, MAX(nav_date) FROM nav_history GROUP BY scheme_code"))
@@ -478,7 +636,7 @@ def fetch_history(code, attempts=5):
 def step_history(con, extra_codes=()):
     todo = [c for (c,) in con.execute(
         """SELECT s.scheme_code FROM schemes s LEFT JOIN history_done h USING (scheme_code)
-           WHERE s.in_universe=1 AND (h.status IS NULL OR h.status IN ('failed', 'empty')
+           WHERE s.in_universe=1 AND s.scheme_code < 9000000 AND (h.status IS NULL OR h.status IN ('failed', 'empty')
                  OR (h.status='done' AND h.rows < 30 AND date(h.at) < date('now', '-6 days'))
                  OR (SELECT COUNT(*) FROM nav_history n WHERE n.scheme_code=s.scheme_code) < 30
                     AND (h.at IS NULL OR date(h.at) < date('now', '-6 days')))""")]
@@ -868,6 +1026,158 @@ def val_stats(s, as_of, win):
             "from": h.index[0].date().isoformat(), "n": int(len(h))}
 
 
+# ======================= 3d. SIF (SPECIALIZED INVESTMENT FUNDS) =======================
+SIF = True                                    # also build the SIF dashboard (data/sif/)
+SIF_CODE_BASE = 9_000_000                     # SIF ids like "SIF-120" are stored as 9000120 (AMFI MF codes are far below)
+SIF_LIST_URL = "https://www.amfiindia.com/api/sif-latest-nav"
+SIF_HIST_URL = ("https://www.amfiindia.com/api/sif-nav-history?query_type=historical_period"
+                "&sd_id={sd}&from_date={frm}&to_date={to}")
+SIF_HISTORY_FROM = "2025-01-01"               # SIFs started in late 2025
+SIF_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                             "Chrome/124.0 Safari/537.36", "Accept": "application/json", "Accept-Encoding": "gzip, deflate"}
+
+
+def sif_code(sd_id):
+    digits = re.sub(r"\D", "", str(sd_id))
+    return SIF_CODE_BASE + int(digits) if digits else None
+
+
+def _sif_date(text):
+    for fmt in ("%d-%b-%Y", "%Y-%m-%d", "%d-%m-%Y", "%d %b %Y", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(str(text).strip()[:19] if "T" in str(text) else str(text).strip(), fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _walk(obj, key):
+    """All dicts inside a nested JSON that contain `key` (AMFI nests SIFs by type > category > SIF house)."""
+    if isinstance(obj, dict):
+        if key in obj:
+            yield obj
+        for v in obj.values():
+            yield from _walk(v, key)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _walk(v, key)
+
+
+def sif_asset_class(category):
+    head = (category or "").split(" - ", 1)[0].lower()
+    return "Equity Strategies" if head.startswith("equity") else "Hybrid Strategies" if head.startswith("hybrid") \
+        else (category or "SIF").split(" - ", 1)[0].strip()
+
+
+def fetch_sif_list():
+    r = requests.get(SIF_LIST_URL, headers=SIF_HEADERS, timeout=60)
+    r.raise_for_status()
+    recs = []
+    for x in _walk(r.json(), "Sd_Id"):
+        code, d = sif_code(x.get("Sd_Id")), _sif_date(x.get("Date"))
+        try:
+            nav = float(str(x.get("NetAssetValue")).replace(",", ""))
+        except ValueError:
+            continue
+        if not code or not d or nav <= 0:
+            continue
+        name, plan, option = (x.get("NavName") or "").strip(), (x.get("Plan") or "").strip(), (x.get("Option") or "").strip()
+        full = " - ".join(p for p in (name, plan if plan.lower() not in name.lower() else "",
+                                      option if option.lower() not in name.lower() else "") if p)
+        cat = (x.get("category") or "").strip()
+        recs.append(dict(scheme_code=code, sd_id=x["Sd_Id"], scheme_name=full, base_name=name, amfi_plan=plan, amfi_option=option,
+                         isin_reinv=(x.get("ISINRI") or "-").strip(), nav=nav, nav_date=d,
+                         scheme_type="Open Ended" if "open" in str(x.get("type", "")).lower() else "Interval",
+                         section=cat, amc=(x.get("SIFName") or "").strip()))
+    return recs
+
+
+def fetch_sif_history(sd_id, start, end):
+    rows, cur = [], start
+    while cur <= end:
+        stop = min(cur + pd.Timedelta(days=364), end)
+        url = SIF_HIST_URL.format(sd=sd_id, frm=cur.strftime("%d-%b-%Y"), to=stop.strftime("%d-%b-%Y"))
+        last = None
+        for i in range(4):
+            try:
+                r = requests.get(url, headers=SIF_HEADERS, timeout=60)
+                if r.status_code == 429 or r.status_code >= 500:
+                    last = f"HTTP {r.status_code}"
+                    time.sleep([3, 8, 20, 40][i])
+                    continue
+                r.raise_for_status()
+                for rec in _walk(r.json(), "nav"):
+                    d = _sif_date(rec.get("date") or rec.get("Date"))
+                    try:
+                        v = float(str(rec["nav"]).replace(",", ""))
+                    except (TypeError, ValueError):
+                        continue
+                    if d and v > 0:
+                        rows.append((d.isoformat(), v))
+                last = None
+                break
+            except Exception as e:
+                last = f"{type(e).__name__}: {str(e)[:120]}"
+                time.sleep([2, 5, 10, 20][i])
+        if last:
+            raise RuntimeError(last)
+        cur = stop + pd.Timedelta(days=1)
+        time.sleep(0.3)
+    return rows
+
+
+def step_sif(con):
+    """SIF list + today's NAVs from AMFI's SIF API; full history for new SIFs or ones with a gap."""
+    recs = fetch_sif_list()
+    if not recs:
+        raise RuntimeError("AMFI's SIF list came back empty")
+    fill_missing_plan_option(recs, use_mfapi=False)
+    for r in recs:
+        classify(r, {})
+        r["asset_class"], r["category"] = sif_asset_class(r["section"]), re.sub(
+            r"\s+Fund$", "", (r["section"].split(" - ", 1) + [r["section"]])[1].strip(), flags=re.I)
+        r["category_id"] = "sif_" + re.sub(r"[^a-z0-9]+", "_", r["category"].lower()).strip("_")
+        r["in_universe"] = int(not r.get("force_out") and r["plan"] in PLANS and r["option"] in OPTIONS)
+    prev_last = dict(con.execute(f"SELECT scheme_code, MAX(nav_date) FROM nav_history WHERE scheme_code >= {SIF_CODE_BASE} "
+                                 "GROUP BY scheme_code"))
+    save_schemes(con, recs)
+    uni = [r for r in recs if r["in_universe"]]
+    save_navs(con, [(r["scheme_code"], r["nav_date"].isoformat(), r["nav"]) for r in uni])
+    nav_date = max(r["nav_date"] for r in recs)
+    todo = [r for r in uni if r["scheme_code"] not in prev_last
+            or np.busday_count(prev_last[r["scheme_code"]], nav_date.isoformat()) > GAP_BUSINESS_DAYS]
+    log.info("SIF: %d variants listed, %d in your universe (Growth), history to fetch for %d", len(recs), len(uni), len(todo))
+    bad = 0
+    with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as ex:
+        futs = {ex.submit(fetch_sif_history, r["sd_id"],
+                          (pd.Timestamp(prev_last[r["scheme_code"]]) - pd.Timedelta(days=10)) if r["scheme_code"] in prev_last
+                          else pd.Timestamp(SIF_HISTORY_FROM), pd.Timestamp(nav_date)): r for r in todo}
+        for f in as_completed(futs):
+            r = futs[f]
+            try:
+                save_navs(con, [(r["scheme_code"], d, v) for d, v in f.result()])
+            except Exception as e:
+                bad += 1
+                if bad <= 3:
+                    log.warning("  SIF history failed for %s: %s", r["sd_id"], e)
+            con.commit()
+    log_run(con, "sif", "ok" if not bad else "partial", nav_date.isoformat(), f"{len(uni)} SIFs, history failed={bad}")
+
+
+def sif_test():
+    """python mf_update.py --sif-test : quick check that AMFI's SIF data downloads from this computer."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    try:
+        recs = fetch_sif_list()
+        print(f"OK    SIF list: {len(recs)} variants, latest NAV date {max(r['nav_date'] for r in recs)}")
+        r = next(x for x in recs if x["amfi_plan"])
+        rows = fetch_sif_history(r["sd_id"], pd.Timestamp(date.today()) - pd.Timedelta(days=40), pd.Timestamp(date.today()))
+        print(f"{'OK  ' if rows else 'EMPTY'}  SIF history for {r['base_name']} ({r['sd_id']}): {len(rows)} NAVs, "
+              f"newest {max(rows) if rows else '-'}")
+    except Exception as e:
+        print("FAIL  ", e)
+
+
 # ======================= 4. RETURN CALCULATIONS =======================
 # The dashboard recalculates everything in the browser for any as-on date; these Python
 # versions produce Fund_Returns.csv and are the reference the browser maths is tested against.
@@ -990,9 +1300,10 @@ def _r(x, nd=6):
     return None if x is None or not math.isfinite(x) else round(float(x), nd)
 
 
-def build_today(con, movers, cat_list, as_of):
-    """data/today.json: latest-day movers (MOVERS_ASSET_CLASSES), category month-to-date, key index moves."""
-    pool = [m for m in movers if m["ac"] in MOVERS_ASSET_CLASSES]
+def build_today(con, movers, cat_list, as_of, out=None, movers_ac=None):
+    """today.json: latest-day movers (MOVERS_ASSET_CLASSES), category month-to-date, key index moves."""
+    out, movers_ac = out or DATA, movers_ac or MOVERS_ASSET_CLASSES
+    pool = [m for m in movers if m["ac"] in movers_ac]
     ref = pd.Series([m["date"] for m in pool]).mode().max() if pool else as_of.date().isoformat()
     month = ref[:7]
     funds = [{"c": m["c"], "pl": m["pl"], "cat": m["cat"], "prev": m["prev"],
@@ -1016,9 +1327,9 @@ def build_today(con, movers, cat_list, as_of):
         if q:
             idx_rows.append({"id": index, "label": bench_label(index), "date": q["date"], "v": round(q["v"], 2),
                              **{k: _r(q[k]) for k in ("d1", "w1", "mtd", "ytd")}})
-    _write_json(DATA / "today.json", {"as_of": ref, "month": month, "movers_ac": MOVERS_ASSET_CLASSES,
+    _write_json(out / "today.json", {"as_of": ref, "month": month, "movers_ac": movers_ac,
                                       "funds": funds, "cats": cats, "indices": idx_rows})
-    log.info("Today panel: %d %s funds on %s, %d category averages", len(funds), "/".join(MOVERS_ASSET_CLASSES), ref, len(cats))
+    log.info("Today panel: %d %s funds on %s, %d category averages", len(funds), "/".join(movers_ac), ref, len(cats))
 
 
 def build_valuation(con, as_of_s):
@@ -1053,18 +1364,23 @@ def build_valuation(con, as_of_s):
     return len(out)
 
 
-def step_build(con):
+def step_build(con, universe="mf", benches=None):
+    """Writes the dashboard files for one universe: 'mf' -> data/, 'sif' -> data/sif/ (indices are shared)."""
     t0 = time.time()
-    nav_dir = DATA / "nav"
+    sif = universe == "sif"
+    out = DATA / "sif" if sif else DATA
+    prefix = "sif/" if sif else ""
+    rng = f"scheme_code >= {SIF_CODE_BASE}" if sif else f"scheme_code < {SIF_CODE_BASE}"
+    nav_dir = out / "nav"
     nav_dir.mkdir(parents=True, exist_ok=True)
-    schemes = pd.read_sql_query("SELECT * FROM schemes WHERE in_universe=1", con)
-    as_of_s = con.execute("""SELECT MAX(nav_date) FROM nav_history JOIN schemes USING (scheme_code)
-                             WHERE in_universe=1""").fetchone()[0]
+    schemes = pd.read_sql_query(f"SELECT * FROM schemes WHERE in_universe=1 AND {rng}", con)
+    as_of_s = con.execute(f"""SELECT MAX(nav_date) FROM nav_history JOIN schemes USING (scheme_code)
+                             WHERE in_universe=1 AND {rng}""").fetchone()[0]
     if schemes.empty or not as_of_s:
-        raise RuntimeError("No fund data yet.")
+        raise RuntimeError(f"No {'SIF' if sif else 'fund'} data yet.")
     as_of = pd.Timestamp(as_of_s)
-    log.info("Calculating returns as of %s ...", as_of_s)
-    con.execute("DELETE FROM nav_flags")
+    log.info("Calculating %sreturns as of %s ...", "SIF " if sif else "", as_of_s)
+    con.execute(f"DELETE FROM nav_flags WHERE {rng}")
     funds, cats, csv, inactive = [], {}, [], set()
     movers, cat_mtd = [], []
 
@@ -1117,13 +1433,17 @@ def step_build(con):
             "series": {str(int(c)): [_n(v, 4) for v in panel[c].to_numpy()] for c in active},
             "cat_avg": [_n(v, 4) for v in category_average(panel)]})
         cat = cats.setdefault(cat_id, {"id": cat_id, "name": cat_name, "ac": ac, "n": {}, "files": {}, "bench": benchmark_for(ac, cat_name)})
+        if sif:
+            cat["bench"] = None                          # SIF: no default benchmark - pick one in the dashboard
         cat["n"][pc] = len(active)
-        cat["files"][pc] = f"nav/{fname}"
+        cat["files"][pc] = f"{prefix}nav/{fname}"
 
-    con.execute("UPDATE schemes SET status='active' WHERE in_universe=1")
+    con.execute(f"UPDATE schemes SET status='active' WHERE in_universe=1 AND {rng}")
     con.executemany("UPDATE schemes SET status='inactive' WHERE scheme_code=?", [(c,) for c in inactive])
     con.commit()
     cat_list = sorted(cats.values(), key=lambda c: (c["ac"], c["name"]))
+    if sif:
+        return _finish_build(con, out, prefix, as_of, as_of_s, cat_list, funds, inactive, csv, movers, benches or [], [], t0, sif)
     # benchmark series files
     bdir = DATA / "bench"
     bdir.mkdir(exist_ok=True)
@@ -1150,23 +1470,29 @@ def step_build(con):
             c["bench"] = None
     if not benches:
         log.warning("No benchmark data available yet - the dashboard will compare with category averages only.")
-    build_today(con, movers, cat_list, as_of)
-    n_val = build_valuation(con, as_of_s)
-    _write_json(DATA / "summary.json", {
+    return _finish_build(con, out, prefix, as_of, as_of_s, cat_list, funds, inactive, csv, movers, benches, idx_csv, t0, sif)
+
+
+def _finish_build(con, out, prefix, as_of, as_of_s, cat_list, funds, inactive, csv, movers, benches, idx_csv, t0, sif):
+    build_today(con, movers, cat_list, as_of, out,
+                sorted({c["ac"] for c in cat_list}) if sif else MOVERS_ASSET_CLASSES)
+    n_val = 0 if sif else build_valuation(con, as_of_s)
+    _write_json(out / "summary.json", {"universe": "sif" if sif else "mf",
         "version": 2, "as_of": as_of_s, "generated_at": datetime.now().isoformat(timespec="seconds"),
         "periods": TRAILING_PERIODS, "days_in_year": DAYS_IN_YEAR,
         "asset_classes": sorted({c["ac"] for c in cat_list}),
         "categories": cat_list, "funds": funds, "inactive_count": len(inactive), "benchmarks": benches,
         "has_today": True, "has_valuation": n_val > 0})
     try:
-        pd.DataFrame(csv).to_csv(DATA / "Fund_Returns.csv", index=False)
+        pd.DataFrame(csv).to_csv(out / ("SIF_Returns.csv" if sif else "Fund_Returns.csv"), index=False)
         if idx_csv:
             pd.DataFrame(idx_csv).to_csv(DATA / "Index_Returns.csv", index=False)
     except PermissionError:
         log.warning("Fund_Returns.csv / Index_Returns.csv is open in Excel - close it to let it update next time.")
-    msg = f"{len(funds)} funds in {len(cat_list)} categories ({len(inactive)} closed/merged skipped)"
-    log_run(con, "build", "ok", as_of_s, msg)
-    log.info("Returns ready: %s in %.0fs", msg, time.time() - t0)
+    msg = f"{len(funds)} {'SIFs' if sif else 'funds'} in {len(cat_list)} categories ({len(inactive)} closed/merged skipped)"
+    log_run(con, "build_sif" if sif else "build", "ok", as_of_s, msg)
+    log.info("%s ready: %s in %.0fs", "SIF returns" if sif else "Returns", msg, time.time() - t0)
+    return benches
 
 
 # ======================= DEMO (works offline) =======================
@@ -1222,6 +1548,32 @@ def make_demo_valuation(bench, seed=11):
     return out
 
 
+def make_demo_sif(seed=5):
+    """Synthetic SIF list + history (since Oct 2025), shaped like AMFI's SIF API, for the offline demo."""
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2025-10-08", pd.Timestamp(date.today()) - pd.offsets.BDay(1))
+    cats = [("Equity Oriented Investment Strategies - Equity Long-Short Fund", "Open Ended Scheme", 0.13, 0.11),
+            ("Equity Oriented Investment Strategies - Equity Ex-Top 100 Long-Short Fund", "Open Ended Scheme", 0.15, 0.14),
+            ("Hybrid Investment Strategies - Hybrid Long-Short Fund", "Interval Fund", 0.09, 0.05)]
+    houses = ["Apex SIF", "Magnum SIF", "Titanium SIF", "Altiva SIF", "Prism SIF"]
+    lst, hist, n = [], {}, 1
+    for cat, typ, mu, vol in cats:
+        for i, h in enumerate(houses):
+            st = 0 if i < 3 else int(rng.integers(20, len(days) - 60))
+            r = rng.normal(mu / 252, vol / np.sqrt(252), len(days) - st)
+            name = f"{h.replace(' SIF', '')} {cat.split(' - ')[1]}"
+            for plan, drag in (("Direct Plan", 0), ("Regular Plan", 0.008)):
+                nav = 10 * np.cumprod(1 + r - drag / 252)
+                sd = f"SIF-{n}"
+                n += 1
+                blank = i == 4                    # one house leaves Plan/Option blank, like real AMFI data
+                lst.append({"Sd_Id": sd, "NavName": name, "Plan": None if blank else plan, "Option": None if blank else "Growth",
+                            "ISINRI": "-", "NetAssetValue": round(float(nav[-1]), 4), "Date": days[-1].strftime("%d-%b-%Y"),
+                            "type": typ, "category": cat, "SIFName": h})
+                hist[sd] = [(d.date().isoformat(), round(float(v), 4)) for d, v in zip(days[st:], nav)]
+    return lst, hist
+
+
 # ======================= RUN =======================
 def main():
     if "--bench-test" in sys.argv:
@@ -1229,6 +1581,9 @@ def main():
         return
     if "--val-test" in sys.argv:
         val_test()
+        return
+    if "--sif-test" in sys.argv:
+        sif_test()
         return
     DATA.mkdir(exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S",
@@ -1249,6 +1604,17 @@ def main():
             con.executemany("INSERT OR REPLACE INTO history_done VALUES (?, 'done', 0, '')",
                             [(c,) for c in {h[0] for h in hist}])
             con.commit()
+            if SIF:
+                sif_list, sif_hist = make_demo_sif()
+                fake = requests.Response()
+                fake.status_code, fake._content = 200, json.dumps({"data": [{"schemes": sif_list}]}).encode()
+                orig_get = requests.get
+                requests.get = lambda *a, **k: fake
+                globals()["fetch_sif_history"] = lambda sd, a, b: sif_hist[sd]
+                try:
+                    step_sif(con)
+                finally:
+                    requests.get = orig_get
         else:
             gapped = step_daily(con, get_navall_text())
             step_history(con, gapped)
@@ -1259,11 +1625,22 @@ def main():
                 except Exception as e:                 # valuation is optional: never stop the update for it
                     log.warning("Valuation download skipped: %s", e)
             missing = con.execute("""SELECT COUNT(*) FROM schemes s JOIN history_done h USING (scheme_code)
-                                     WHERE s.in_universe=1 AND h.status IN ('failed', 'empty')""").fetchone()[0]
+                                     WHERE s.in_universe=1 AND s.scheme_code < 9000000
+                                       AND h.status IN ('failed', 'empty')""").fetchone()[0]
             if missing:
                 log.warning("NOTE: %d funds still have no history, so their returns will be blank. "
                             "They are retried automatically on the next run.", missing)
-        step_build(con)
+            if SIF:
+                try:
+                    step_sif(con)
+                except Exception as e:                 # SIF is optional: never stop the MF update for it
+                    log.warning("SIF update skipped: %s", e)
+        benches = step_build(con)
+        if SIF:
+            try:
+                step_build(con, "sif", benches)
+            except Exception as e:
+                log.warning("SIF dashboard not built: %s", e)
         log.info("All done. Data is in: %s", DATA)
     except Exception as e:
         log.error("STOPPED: %s", e)

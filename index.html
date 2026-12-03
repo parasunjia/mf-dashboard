@@ -116,11 +116,16 @@ tbody tr.fund:hover td { background:var(--hover); }
 .loading { position:fixed; bottom:16px; right:16px; background:var(--ink); color:var(--surface); padding:8px 14px; border-radius:8px; font-size:13px; display:none; z-index:60; }
 footer { color:var(--muted); font-size:12px; max-width:1900px; margin:0 auto; padding:0 24px 30px; }
 a.fl { color:var(--ink); text-decoration:none; } a.fl:hover { text-decoration:underline; }
+.useg { display:inline-flex; border:1px solid var(--border); border-radius:10px; overflow:hidden; margin-right:6px; }
+.useg a { padding:7px 14px; font-size:13px; font-weight:600; color:var(--ink-2); text-decoration:none; background:var(--surface); }
+.useg a + a { border-left:1px solid var(--border); }
+.useg a.on { background:var(--ink); color:var(--page); }
 </style>
 </head>
 <body>
 <header>
-  <h1>Mutual Fund Performance</h1>
+  <div class="seg useg" id="uSwitch" role="tablist" aria-label="Dashboard"><a href="?u=mf" data-u="mf">Mutual Funds</a><a href="?u=sif" data-u="sif">SIF</a></div>
+  <h1 id="title">Mutual Fund Performance</h1>
   <span class="meta" id="asof">Loading…</span>
   <span id="fresh"></span>
   <nav class="tabs">
@@ -296,8 +301,11 @@ const fmtP = (v, nd = 2) => (v == null || !isFinite(v)) ? "–" : (v * 100).toFi
 const fmtPp = (v, nd = 2) => (v == null || !isFinite(v)) ? "–" : v.toFixed(nd) + "%";        // v already in %
 const fmtN = (v, nd = 2) => (v == null || !isFinite(v)) ? "–" : v.toFixed(nd);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const store = { get(k, d) { try { const v = localStorage.getItem("mfd2_" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
-                set(k, v) { try { localStorage.setItem("mfd2_" + k, JSON.stringify(v)); } catch {} } };
+/* Two dashboards in one page: Mutual Funds (data/) and SIF (data/sif/). ?u=sif selects SIF; settings are kept separately. */
+const U = new URLSearchParams(location.search).get("u") === "sif" ? "sif" : "mf", SIFU = U === "sif", DROOT = SIFU ? "data/sif/" : "data/";
+const skey = k => "mfd2_" + (SIFU && k !== "theme" ? "sif_" : "") + k;
+const store = { get(k, d) { try { const v = localStorage.getItem(skey(k)); return v ? JSON.parse(v) : d; } catch { return d; } },
+                set(k, v) { try { localStorage.setItem(skey(k), JSON.stringify(v)); } catch {} } };
 const HOSTED = !["localhost", "127.0.0.1", ""].includes(location.hostname);
 const median = a => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
 const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
@@ -1350,7 +1358,7 @@ function renderRollingOut(f, ser, tri, s) {
 
 /* ============================== TODAY ============================== */
 let TODAY = null, VAL = null;
-const loadToday = () => TODAY ||= loadJSON("data/today.json").catch(() => null);
+const loadToday = () => TODAY ||= loadJSON(DROOT + "today.json").catch(() => null);
 const loadVal = () => VAL ||= loadJSON("data/valuation.json").catch(() => null);
 const fmtS = (v, nd = 2) => v == null || !isFinite(v) ? "–" : `${v >= 0 ? "+" : "−"}${(Math.abs(v) * 100).toFixed(nd)}%`;
 const moveSpan = (v, nd = 2) => v == null || !isFinite(v) ? "–" : `<span style="color:var(${v >= 0 ? "--pos" : "--neg"})">${v >= 0 ? "▲" : "▼"} ${(Math.abs(v) * 100).toFixed(nd)}%</span>`;
@@ -1383,7 +1391,7 @@ async function renderToday() {
     ${valLine}
     <div class="controls"><label>Rank funds by <span class="seg" id="tPer">${Object.entries(PL).map(([k, l]) => `<button class="btn small ${k === per ? "on" : ""}" data-p="${k}">${l}</button>`).join("")}</span></label>
       <span class="note" style="align-self:end">Plan follows the filter at the top. ${pool.length} funds had a NAV on ${fmtD(t.as_of)}.</span></div>
-    <div class="grid2">${mvTable(top, `Top 10 · ${PL[per]}`)}${mvTable(bot, `Bottom 10 · ${PL[per]}`)}</div>
+    ${pool.length <= 20 ? mvTable(pool, `All ${pool.length} ranked · ${PL[per]}`) : `<div class="grid2">${mvTable(top, `Top 10 · ${PL[per]}`)}${mvTable(bot, `Bottom 10 · ${PL[per]}`)}</div>`}
     <div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end">
       <div><h2>Categories this month · ${monthLabel(t.month)} to date</h2><p class="sub" style="margin:0">Average month-to-date return of the funds in each category (${plan === "D" ? "Direct" : "Regular"} plan), best at the top</p></div>
       <label style="font-size:12px;color:var(--ink-2)">Asset class <select id="tAc">${[...acs, "ALL"].map(a => `<option value="${a}" ${a === tac ? "selected" : ""}>${a === "ALL" ? "All" : a}</option>`).join("")}</select></label></div>
@@ -1599,7 +1607,8 @@ function catOptions() {
 }
 function fillBmk() {
   const cur = $("#fBmk").value || store.get("filters", {}).bmk || "default", bs = S.sum.benchmarks || [];
-  $("#fBmk").innerHTML = `<option value="default">Category default</option>` + IDX_GROUPS.map(g => { const l = bs.filter(b => (b.group || "Broad market") === g);
+  if (SIFU) $("#fBmk").title = "SIFs have no default benchmark: pick any NSE index to compare every SIF category with it.";
+  $("#fBmk").innerHTML = `<option value="default">${SIFU ? "None (pick an index)" : "Category default"}</option>` + IDX_GROUPS.map(g => { const l = bs.filter(b => (b.group || "Broad market") === g);
     return l.length ? `<optgroup label="${g}">${l.map(b => `<option value="${esc(b.id)}">${esc(b.label)}</option>`).join("")}</optgroup>` : ""; }).join("");
   $("#fBmk").value = [...$("#fBmk").options].some(o => o.value === cur) ? cur : "default";
   $("#fBmk").disabled = !bs.length;
@@ -1614,23 +1623,26 @@ function fillBench() {
 async function init() {
   const saved = store.get("theme", null);
   if (saved) document.documentElement.dataset.theme = saved; else if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.theme = "dark";
-  try { S.sum = await loadJSON("data/summary.json"); if (S.sum.version !== 2) throw new Error("Data files are from an older version - run the update once."); }
+  document.querySelectorAll("#uSwitch a").forEach(a => a.classList.toggle("on", a.dataset.u === U));
+  if (SIFU) { $("#title").textContent = "SIF Performance"; document.title = "SIF Performance"; $('nav.tabs button[data-tab="amc"]').textContent = "SIF house view"; }
+  try { S.sum = await loadJSON(DROOT + "summary.json"); if (S.sum.version !== 2) throw new Error("Data files are from an older version - run the update once."); }
   catch (e) {
-    $("main").innerHTML = `<div class="err"><h2>Could not load the fund data</h2><p>${location.protocol === "file:" ? "The dashboard was opened directly as a file; browsers block it from reading the data files that way." : esc(e.message)}</p>
+    $("main").innerHTML = `<div class="err"><h2>Could not load the ${SIFU ? "SIF" : "fund"} data</h2>${SIFU ? `<p>SIF data comes from the updated mf_update.py (it downloads AMFI's SIF NAVs too). Run the update once; you can check access first with <code>python mf_update.py --sif-test</code>.</p>` : ""}<p>${location.protocol === "file:" ? "The dashboard was opened directly as a file; browsers block it from reading the data files that way." : esc(e.message)}</p>
       ${HOSTED ? `<p>If you own this site: open the repository's <b>Actions</b> tab and run <b>Nightly NAV update</b>.</p>` : `<p><b>Fix:</b> run the update (<code>Run_Update.bat</code> or <code>python mf_update.py</code>), then open the dashboard through the local server (<code>Open_Dashboard.bat</code> or <code>python -m http.server 8765 --bind 127.0.0.1</code>).</p>`}</div>`;
     $("#asof").textContent = ""; $("#filters").style.display = "none"; return;
   }
   S.sum.funds.forEach(f => S.byCode.set(f.c, f));
   S.sum.categories.forEach(c => S.cats.set(c.id, c));
-  $("#asof").textContent = `Latest NAV ${fmtD(S.sum.as_of)} · ${S.sum.funds.length.toLocaleString("en-IN")} schemes · ${S.sum.categories.length} categories`;
+  $("#asof").textContent = `Latest NAV ${fmtD(S.sum.as_of)} · ${S.sum.funds.length.toLocaleString("en-IN")} ${SIFU ? "SIF plans" : "schemes"} · ${S.sum.categories.length} categories`;
   const age = daysBetween(S.sum.as_of, iso(new Date())), stale = age > 4;
   $("#fresh").innerHTML = `<span class="badge" title="Data updated ${S.sum.generated_at?.replace("T", " ")}"><span class="dot" style="background:${stale ? "var(--warn)" : "#0ca30c"}"></span>${stale ? `⚠ ${age} days old${HOSTED ? " – nightly update may have failed" : " – run the update"}` : "✓ Up to date"}</span>
-    <a class="badge" href="data/Fund_Returns.csv" download title="All funds' latest returns as CSV (opens in Excel)">⬇ All returns (CSV)</a>${(S.sum.benchmarks || []).length ? `
+    <a class="badge" href="${SIFU ? "data/sif/SIF_Returns.csv" : "data/Fund_Returns.csv"}" download title="All ${SIFU ? "SIFs'" : "funds'"} latest returns as CSV (opens in Excel)">⬇ All returns (CSV)</a>${(S.sum.benchmarks || []).length ? `
     <a class="badge" href="data/Index_Returns.csv" download title="All NSE indices' latest returns as CSV">⬇ Index returns (CSV)</a>` : ""}`;
-  $("#foot").textContent = `Returns from AMFI NAVs (Growth option). Up to 1 year: absolute; above 1 year: CAGR = (NAV end / NAV start)^(365/days) − 1. Holidays use the previous NAV. Month-end mode: 1M = NAV on last day of month ÷ NAV on last day of previous month. Std dev annualised (√12 monthly, √252 daily). Beta = covariance(fund, benchmark) ÷ variance(benchmark). Max drawdown = worst fall from a previous peak within the risk period. Benchmarks: NSE Total Return Indices (niftyindices.com) for Equity categories (Large Cap: Nifty 100, Mid Cap: Nifty Midcap 150, Small Cap: Nifty Smallcap 250, other Equity: Nifty 500). Category average = simple average of funds' figures (category-average index for beta/charts; current funds only, so survivorship bias). Not investment advice.`;
+  if (SIFU) $("#foot").textContent = `SIF = Specialized Investment Funds. NAVs from AMFI's SIF data (Growth option; Direct or Regular plan above). SIFs began in October 2025, so only short periods (1W–1Y) have values for most of them; longer periods and rolling returns fill in over time. Up to 1 year: absolute; above 1 year: CAGR. No default benchmark: choose an NSE index in "Benchmark". Category average = simple average of SIFs' figures. Interval-fund SIFs can be bought or sold only in set windows. Not investment advice.`;
+  else $("#foot").textContent = `Returns from AMFI NAVs (Growth option). Up to 1 year: absolute; above 1 year: CAGR = (NAV end / NAV start)^(365/days) − 1. Holidays use the previous NAV. Month-end mode: 1M = NAV on last day of month ÷ NAV on last day of previous month. Std dev annualised (√12 monthly, √252 daily). Beta = covariance(fund, benchmark) ÷ variance(benchmark). Max drawdown = worst fall from a previous peak within the risk period. Benchmarks: NSE Total Return Indices (niftyindices.com) for Equity categories (Large Cap: Nifty 100, Mid Cap: Nifty Midcap 150, Small Cap: Nifty Smallcap 250, other Equity: Nifty 500). Category average = simple average of funds' figures (category-average index for beta/charts; current funds only, so survivorship bias). Not investment advice.`;
 
   // filters
-  const F = store.get("filters", {});
+  const F = store.get("filters", SIFU ? { riskP: "1Y", riskF: "D", years: "3", per: ["1W", "1M", "3M", "6M", "YTD", "1Y", "SI"] } : {});   // SIFs are new: short periods
   $("#fPlan").value = F.plan || "D";
   $("#fDate").max = S.sum.as_of; $("#fDate").value = F.date && F.date <= S.sum.as_of ? F.date : S.sum.as_of;
   $("#fME").checked = !!F.me; if (F.riskP) $("#fRiskP").value = F.riskP; if (F.riskF) $("#fRiskF").value = F.riskF;
