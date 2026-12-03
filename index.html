@@ -137,6 +137,7 @@ a.fl { color:var(--ink); text-decoration:none; } a.fl:hover { text-decoration:un
     <button data-tab="league">Category league</button>
     <button data-tab="idx">Indices</button>
     <button data-tab="val">Market valuation</button>
+    <button data-tab="rel">Relative value</button>
     <button data-tab="fund">Fund details</button>
   </nav>
   <button class="btn small" id="themeBtn" title="Switch light / dark">◐ Theme</button>
@@ -219,6 +220,21 @@ a.fl { color:var(--ink); text-decoration:none; } a.fl:hover { text-decoration:un
       <div class="searchbox" style="align-self:end"><input type="search" id="vSearch" placeholder="Search index…" aria-label="Search index"></div>
     </div>
     <div id="valBody"></div>
+  </section>
+
+  <!-- ================= RELATIVE VALUE ================= -->
+  <section class="view" id="v-rel">
+    <div class="controls">
+      <label>Index A <select id="rA"></select></label>
+      <button class="btn small" id="rSwap" title="Swap A and B" style="align-self:end">⇄</button>
+      <label>Index B <select id="rB"></select></label>
+      <label>Measure <select id="rM"><option value="gap">Rolling return gap (A − B)</option><option value="ratio">Relative strength (price ratio)</option><option value="val">Valuation premium (A ÷ B)</option></select></label>
+      <label id="rWl">Rolling window <select id="rW"><option value="1" selected>1 year</option><option value="3">3 years</option><option value="5">5 years</option></select></label>
+      <label id="rTl">Trend (average) <select id="rT"><option value="252" selected>1 year</option><option value="756">3 years</option></select></label>
+      <label id="rVl">Valuation <select id="rV"><option value="pe">P/E</option><option value="pb">P/B</option></select></label>
+      <label>Band window <select id="rBW"><option value="5Y">Last 5 years</option><option value="10Y" selected>Last 10 years</option><option value="C21">Since Apr 2021</option><option value="ALL">Full history</option></select></label>
+    </div>
+    <div id="relBody"></div>
   </section>
 
   <!-- ================= AMC VIEW ================= -->
@@ -1590,6 +1606,119 @@ async function renderVal() {
     { height: 380, showlegend: false, margin: { l: 60, r: 40, t: 24, b: 40 }, shapes, annotations: ann });
 }
 
+/* ============================== RELATIVE VALUE (index A vs index B) ============================== */
+/* gap  : A's rolling W-year return minus B's (1Y absolute, 3Y/5Y CAGR), on every A trading day
+   ratio: relative strength = (A/A0)/(B/B0)*100; banded series = % deviation of A/B from its trailing T-day average
+   val  : valuation premium = P/E (or P/B) of A / that of B - 1, on NSE valuation dates
+   Bands: mean and standard deviation of the banded series over the band window ending on its last value. */
+const REL_M = { gap: "Rolling return gap", ratio: "Relative strength (price ratio)", val: "Valuation premium" };
+const REL_W = { "5Y": "last 5 years", "10Y": "last 10 years", C21: "since Apr 2021", ALL: "full history" };
+function relSeries(m, A, B, o) {
+  const d = [], v = [];
+  if (m === "gap") {
+    const w = o.w;
+    A.d.forEach(x => { const st = shift(x, { years: -w }); if (A.d[0] > st || B.d[0] > st) return;
+      const ib = idx(B.d, x); if (ib < 0 || daysBetween(B.d[ib], x) > 10) return;
+      const ra = pointReturn(A, st, x, w === 1), rb = pointReturn(B, st, x, w === 1); if (ra == null || rb == null) return; d.push(x); v.push(ra - rb); });
+  } else if (m === "ratio") {
+    const rd = [], rv = []; A.d.forEach((x, i) => { const ib = idx(B.d, x); if (ib < 0 || daysBetween(B.d[ib], x) > 10) return; rd.push(x); rv.push(A.v[i] / B.v[ib]); });
+    const T = o.t; let sum = 0;
+    for (let i = 0; i < rv.length; i++) { sum += rv[i]; if (i >= T) sum -= rv[i - T]; if (i >= T - 1) { d.push(rd[i]); v.push(rv[i] / (sum / T) - 1); } }
+    return { d, v, rd, rv };
+  } else {
+    const key = o.vm, mb = new Map(); B.dates.forEach((x, i) => { if (B[key][i] != null) mb.set(x, B[key][i]); });
+    A.dates.forEach((x, i) => { const a = A[key][i], b = mb.get(x); if (a != null && b) { d.push(x); v.push(a / b - 1); } });
+  }
+  return { d, v };
+}
+function relStats(d, v, win) {
+  if (!d.length) return null;
+  const last = d[d.length - 1], start = win === "5Y" ? shift(last, { years: -5 }) : win === "10Y" ? shift(last, { years: -10 }) : win === "C21" ? "2021-03-31" : d[0];
+  const i0 = d.findIndex(x => x >= start); if (i0 < 0) return null;
+  const h = v.slice(i0); if (h.length < 20) return null;
+  const m = mean(h), sd = Math.sqrt(h.reduce((a, x) => a + (x - m) ** 2, 0) / (h.length - 1)), cur = v[v.length - 1];
+  return { m, sd, cur, last, from: d[i0], i0, n: h.length, z: sd > 0 ? (cur - m) / sd : null, pct: h.filter(x => x < cur).length / h.length * 100, pos: h.filter(x => x > 0).length / h.length * 100 };
+}
+function relEpisodes(d, v, st, A, B) {   // |z| >= 2 starts an episode; it ends when |z| falls back below 1
+  const out = []; let cur = null;
+  for (let i = st.i0; i < d.length; i++) {
+    const z = (v[i] - st.m) / st.sd;
+    if (!cur && Math.abs(z) >= 2) cur = { side: z > 0 ? 1 : -1, start: d[i], v0: v[i], peak: v[i], pz: z, pd: d[i] };
+    else if (cur) { if (cur.side * z > cur.side * cur.pz) { cur.pz = z; cur.peak = v[i]; cur.pd = d[i]; }
+      if (Math.abs(z) < 1 || Math.sign(z) === -cur.side) { cur.end = d[i]; out.push(cur); cur = null; } }
+  }
+  if (cur) { cur.end = null; out.push(cur); }
+  const lastA = A.d[A.d.length - 1];
+  out.forEach(e => {
+    for (const [k, mo] of [["r6", 6], ["r12", 12]]) {
+      const t = shift(e.start, { months: mo }); if (t > lastA) { e[k] = null; e["c" + k] = null; continue; }
+      const ra = pointReturn(A, e.start, t, true), rb = pointReturn(B, e.start, t, true);
+      e[k] = ra == null || rb == null ? null : (1 + ra) / (1 + rb) - 1;
+      const j = idx(d, t); e["c" + k] = j >= 0 && d[j] > e.start ? v[j] - e.v0 : null;
+    }
+  });
+  return out;
+}
+async function renderRel() {
+  const el = $("#relBody"), o = { a: $("#rA").value, b: $("#rB").value, m: $("#rM").value, w: +$("#rW").value, t: +$("#rT").value, vm: $("#rV").value, bw: $("#rBW").value };
+  store.set("rel", o);
+  $("#rWl").style.display = o.m === "gap" ? "" : "none"; $("#rTl").style.display = o.m === "ratio" ? "" : "none"; $("#rVl").style.display = o.m === "val" ? "" : "none";
+  if (o.a === o.b) { el.innerHTML = `<div class="card empty">Pick two different indices.</div>`; return; }
+  const metaA = benchMeta(o.a), metaB = benchMeta(o.b), tri = o.m === "val" ? (t => t.replace(/ TRI$/, "")) : (t => t);
+  const la = tri(metaA?.label || o.a), lb = tri(metaB?.label || o.b);
+  let A, B;
+  if (o.m === "val") {
+    const v = await loadVal(), ea = v?.indices?.find(e => e.id === o.a), eb = v?.indices?.find(e => e.id === o.b);
+    if (!ea || !eb) { el.innerHTML = `<div class="card empty">No valuation data for ${esc(!ea ? la : lb)}. (Valuation data comes from NSE; run the update with valuation switched on.)</div>`; return; }
+    [A, B] = await Promise.all([loadValFile(ea), loadValFile(eb)]);
+  } else [A, B] = await Promise.all([loadBench(o.a), loadBench(o.b)]);
+  if (!A || !B) { el.innerHTML = `<div class="card empty">Could not load index data.</div>`; return; }
+  const S1 = relSeries(o.m, A, B, o), st = relStats(S1.d, S1.v, o.bw);
+  if (!st) { el.innerHTML = `<div class="card empty">Not enough common history for these two indices with this setting.</div>`; return; }
+  const unit = o.m === "gap" ? "pp" : "%", f1 = x => x == null ? "–" : `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(1)}${unit === "pp" ? " pp" : "%"}`;
+  const what = o.m === "gap" ? `${o.w}-year ${o.w === 1 ? "return" : "CAGR"} of ${la} minus ${lb}` : o.m === "ratio" ? `how far the ${la} ÷ ${lb} ratio is above or below its ${o.t === 252 ? "1-year" : "3-year"} average` : `${o.vm === "pe" ? "P/E" : "P/B"} of ${la} ÷ ${lb} − 1 (premium of A over B)`;
+  const eps = relEpisodes(S1.d, S1.v, st, o.m === "val" ? await loadBench(o.a) : A, o.m === "val" ? await loadBench(o.b) : B);
+  const zTxt = st.z == null ? "–" : `${st.z >= 0 ? "+" : "−"}${Math.abs(st.z).toFixed(2)}σ`;
+  el.innerHTML = `
+    <div class="tiles">${[["Now", f1(st.cur), `on ${fmtD(st.last)}`], ["Standard deviations from average", zTxt, `average ${f1(st.m)} · 1σ = ${(st.sd * 100).toFixed(1)}${unit === "pp" ? " pp" : "%"}`],
+      ["Percentile", `${st.pct.toFixed(0)}%`, `of ${st.n.toLocaleString("en-IN")} days since ${fmtD(st.from)} were lower`],
+      [o.m === "gap" ? "A ahead of B" : o.m === "ratio" ? "Above trend" : "A at a premium", `${st.pos.toFixed(0)}%`, `of days in the band window`],
+      ["±2σ episodes", String(eps.length), `${eps.filter(e => e.side > 0).length} high · ${eps.filter(e => e.side < 0).length} low`]]
+      .map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v" style="font-size:21px">${v}</div><div class="s">${s}</div></div>`).join("")}</div>
+    ${o.m === "ratio" ? `<div class="card"><h2>Relative strength · ${esc(la)} ÷ ${esc(lb)} (rebased to 100)</h2><p class="sub">Growth of ₹100 in A ÷ growth of ₹100 in B since ${fmtD(st.from)}. Rising = ${esc(la)} outperforming; falling = ${esc(lb)} outperforming. The index levels themselves drop out.</p><div id="relRatio"></div></div>` : ""}
+    <div class="card"><h2>${REL_M[o.m]} · ${esc(la)} vs ${esc(lb)}</h2>
+      <p class="sub">${what}. Average and bands from the ${REL_W[o.bw]} (${fmtD(st.from)} – ${fmtD(st.last)}): shaded = ±1σ, dotted = ±2σ; ▲▼ = start of a ±2σ episode.${o.m === "val" && o.vm === "pe" && o.bw !== "C21" ? " Note: NSE moved to consolidated earnings in March 2021, which lowered P/Es; ‘since Apr 2021’ is the cleanest window." : ""}</p>
+      <div id="relChart"></div></div>
+    <div class="card"><h2>What happened next · ±2σ episodes</h2>
+      <p class="sub">An episode starts when the measure first moves 2σ or more from the average and ends when it returns within 1σ. "A vs B next 6M / 12M" = (1 + return of ${esc(la)}) ÷ (1 + return of ${esc(lb)}) − 1 from the episode start. Rolling windows overlap and episodes are few, so treat this as history, not a forecast.</p>
+      <div id="relSum" class="note" style="margin-bottom:8px"></div><div class="tablewrap" id="relEp"></div></div>`;
+  // main banded chart
+  const [x, y] = downsample(S1.d, S1.v.map(z => z * 100), 1500), x0 = st.from, x1 = st.last, M = st.m * 100, SD = st.sd * 100;
+  const hl = (yv, dash, w = 1) => ({ type: "line", x0, x1, y0: yv, y1: yv, line: { color: css("--ink-2"), width: w, dash } });
+  const shapes = [{ type: "rect", x0, x1, y0: M - SD, y1: M + SD, fillcolor: css("--s1"), opacity: 0.09, line: { width: 0 } }, hl(M, "solid", 1.5), hl(M + 2 * SD, "dot"), hl(M - 2 * SD, "dot"), { type: "line", x0: S1.d[0], x1: x1, y0: 0, y1: 0, line: { color: css("--axis"), width: 1 } }];
+  const ann = [[M, "avg"], [M + SD, "+1σ"], [M - SD, "−1σ"], [M + 2 * SD, "+2σ"], [M - 2 * SD, "−2σ"]].map(([yv, t]) => ({ x: x1, y: yv, xanchor: "left", text: " " + t, showarrow: false, font: { size: 10, color: css("--ink-2") } }));
+  const traces = [{ x, y, type: "scatter", mode: "lines", name: REL_M[o.m], line: { color: SERIES()[0], width: 1.6 },
+      customdata: y.map(v => ((v - M) / SD).toFixed(2)), hovertemplate: `%{y:.1f}${unit === "pp" ? " pp" : "%"} · %{customdata}σ<extra></extra>` }];
+  [1, -1].forEach(sd => { const e = eps.filter(q => q.side === sd); if (e.length) traces.push({ x: e.map(q => q.start), y: e.map(q => q.v0 * 100), type: "scatter", mode: "markers", name: sd > 0 ? "+2σ episode" : "−2σ episode",
+    marker: { symbol: sd > 0 ? "triangle-up" : "triangle-down", size: 10, color: sd > 0 ? css("--neg") : css("--pos"), line: { color: css("--surface"), width: 1.5 } }, hovertemplate: `${sd > 0 ? "+" : "−"}2σ episode starts %{x}<extra></extra>` }); });
+  plot("relChart", traces, { height: 400, showlegend: false, margin: { l: 60, r: 44, t: 16, b: 40 }, yaxis: { ticksuffix: unit === "pp" ? " pp" : "%" }, shapes, annotations: ann });
+  if (o.m === "ratio") {
+    const j0 = S1.rd.findIndex(q => q >= st.from), base = S1.rv[j0], rd = S1.rd.slice(j0), rr = S1.rv.slice(j0).map(q => q / base * 100);
+    const [rx, ry] = downsample(rd, rr, 1500);
+    plot("relRatio", [{ x: rx, y: ry, type: "scatter", mode: "lines", line: { color: SERIES()[1], width: 1.6 }, hovertemplate: "%{y:.1f}<extra></extra>" }],
+      { height: 300, showlegend: false, margin: { l: 60, r: 20, t: 10, b: 40 }, shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: 100, y1: 100, line: { color: css("--axis"), width: 1, dash: "dot" } }] });
+  }
+  // episodes
+  const pct = q => q == null ? "–" : `${q >= 0 ? "+" : "−"}${Math.abs(q * 100).toFixed(1)}%`;
+  const done = s => eps.filter(e => e.side === s && e.r12 != null);
+  const summ = (s, lbl) => { const e = done(s); if (!e.length) return ""; const w = e.filter(q => s > 0 ? q.r12 < 0 : q.r12 > 0).length;
+    return `After ${lbl} episodes (${e.length} with 12 months of data), ${esc(s > 0 ? lb : la)} did better than ${esc(s > 0 ? la : lb)} over the next 12 months ${w} time${w === 1 ? "" : "s"}; average A vs B: ${pct(mean(e.map(q => q.r12)))}.`; };
+  $("#relSum").innerHTML = [summ(1, "+2σ"), summ(-1, "−2σ")].filter(Boolean).join("<br>") || (eps.length ? "Episodes are too recent for a 12-month follow-up." : "No ±2σ episodes in this band window.");
+  $("#relEp").innerHTML = eps.length ? `<table><thead><tr><th class="l">Side</th><th>Start</th><th>Value at start</th><th>Peak</th><th>Peak date</th><th>Back within 1 std dev</th><th class="gl">Change in measure, next 12M</th><th class="gl">A vs B next 6M</th><th>A vs B next 12M</th></tr></thead><tbody>` +
+    eps.slice().reverse().map(e => `<tr><td class="l">${e.side > 0 ? "▲ +2σ (high)" : "▼ −2σ (low)"}</td><td>${fmtD(e.start)}</td><td>${f1(e.v0)}</td><td>${f1(e.peak)} (${e.pz >= 0 ? "+" : "−"}${Math.abs(e.pz).toFixed(1)}σ)</td><td>${fmtD(e.pd)}</td><td>${e.end ? fmtD(e.end) : "not yet"}</td>
+      <td class="gl">${e.cr12 == null ? "–" : f1(e.cr12)}</td><td class="gl">${pct(e.r6)}</td><td>${pct(e.r12)}</td></tr>`).join("") + `</tbody></table>` : `<div class="empty">No episodes.</div>`;
+}
+
 /* ============================== wiring ============================== */
 function currentTab() { return store.get("tab", "today"); }
 function showTab(t) {
@@ -1597,7 +1726,7 @@ function showTab(t) {
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === "v-" + t));
   store.set("tab", t); rerender();
 }
-const RENDER = { today: () => renderToday(), cat: () => renderCategory(), roll: () => renderRolling(), amc: () => renderAmc(), cmp: () => renderCompare(), league: () => renderLeague(), idx: () => renderIndices(), val: () => renderVal(), fund: () => renderFund() };
+const RENDER = { rel: () => renderRel(), today: () => renderToday(), cat: () => renderCategory(), roll: () => renderRolling(), amc: () => renderAmc(), cmp: () => renderCompare(), league: () => renderLeague(), idx: () => renderIndices(), val: () => renderVal(), fund: () => renderFund() };
 function rerender() { (RENDER[currentTab()] || RENDER.today)(); }
 function openFund(code) { S.fund = code; showTab("fund"); }
 function saveFilters() { store.set("filters", { plan: $("#fPlan").value, ac: fAc.value, cat: fCat.value, date: $("#fDate").value, me: $("#fME").checked, riskP: $("#fRiskP").value, riskF: $("#fRiskF").value, bench: $("#fBench").value, bmk: $("#fBmk").value, per: cPer.value, years: $("#cYears").value, risk: $("#cRisk").checked }); }
@@ -1675,6 +1804,15 @@ async function init() {
   $("#cmpClear").onclick = () => { S.cmp = []; store.set("cmp", S.cmp); renderCompare(); };
   $("#cmpChips").onclick = e => { const b = e.target.closest("button[data-rm]"); if (!b) return; const rm = /^\d+$/.test(b.dataset.rm) ? +b.dataset.rm : b.dataset.rm; S.cmp = S.cmp.filter(x => x.c !== rm); store.set("cmp", S.cmp); renderCompare(); };
   $("#cmpBody").addEventListener("click", e => { const a = e.target.closest("a[data-fund]"); if (a) { e.preventDefault(); openFund(+a.dataset.fund); } });
+  // relative value
+  { const bs = S.sum.benchmarks || [], opts = IDX_GROUPS.map(g => { const l = bs.filter(b => (b.group || "Broad market") === g); return l.length ? `<optgroup label="${g}">${l.map(b => `<option value="${esc(b.id)}">${esc(b.label)}</option>`).join("")}</optgroup>` : ""; }).join("");
+    $("#rA").innerHTML = opts; $("#rB").innerHTML = opts;
+    const R = store.get("rel", {}), has = id => bs.some(b => b.id === id);
+    $("#rA").value = has(R.a) ? R.a : has("NIFTY SMALLCAP 250") ? "NIFTY SMALLCAP 250" : bs[0]?.id;
+    $("#rB").value = has(R.b) ? R.b : has("NIFTY 100") ? "NIFTY 100" : bs[1]?.id;
+    for (const [id, k] of [["#rM", "m"], ["#rW", "w"], ["#rT", "t"], ["#rV", "vm"], ["#rBW", "bw"]]) if (R[k] != null && [...$(id).options].some(op => op.value == R[k])) $(id).value = R[k];
+    ["#rA", "#rB", "#rM", "#rW", "#rT", "#rV", "#rBW"].forEach(id => $(id).onchange = renderRel);
+    $("#rSwap").onclick = () => { const a = $("#rA").value; $("#rA").value = $("#rB").value; $("#rB").value = a; renderRel(); }; }
   // rolling, valuation
   const RS = store.get("roll", {}); if (RS.w) $("#rWin").value = RS.w; if (RS.per != null) $("#rPer").value = RS.per; if (RS.full != null) $("#rFull").checked = RS.full;
   ["#rWin", "#rPer", "#rFull"].forEach(id => $(id).onchange = renderRolling);
