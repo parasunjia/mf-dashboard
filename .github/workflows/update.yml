@@ -73,6 +73,9 @@ jobs:
           if [ -f data/valuation.json ]; then cp data/valuation.json _site/data/; fi
           if [ -d data/valuation ]; then cp -r data/valuation _site/data/; fi
           echo "valuation files published: $(ls _site/data/valuation 2>/dev/null | wc -l)"
+          # SIF dashboard (index.html?u=sif)
+          if [ -d data/sif ]; then cp -r data/sif _site/data/; fi
+          echo "SIF files published: $(ls _site/data/sif/nav 2>/dev/null | wc -l)"
           du -sh _site
 
       - name: Upload website
