@@ -520,9 +520,10 @@ def fill_missing_plan_option(recs, use_mfapi=True):
     blank = [r for r in recs if r.get("amfi_plan") is not None and (not r["amfi_plan"] or not r["amfi_option"])]
     if not blank:
         return
+    gkey = lambda r: (clean_name(r["base_name"]).lower(), r["section"])     # same fund, whatever plan text is in the name
     groups = {}
     for r in recs:
-        groups.setdefault((r["base_name"].lower(), r["section"]), []).append(r)
+        groups.setdefault(gkey(r), []).append(r)
     names = {}
     try:
         if not use_mfapi:
@@ -533,20 +534,23 @@ def fill_missing_plan_option(recs, use_mfapi=True):
     except Exception as e:
         if use_mfapi:
             log.warning("Could not read the scheme list from mfapi.in (%s) - using ISIN/NAV rules for %d rows", e, len(blank))
-    fixed = {"legacy": 0, "mfapi": 0, "inferred": 0, "unknown": 0}
+    fixed = {"legacy": 0, "named": 0, "mfapi": 0, "inferred": 0, "unknown": 0}
     todo_infer = {}
     for r in blank:
-        g = groups[(r["base_name"].lower(), r["section"])]
+        g = groups[gkey(r)]
         if not r["amfi_plan"] and any(x["amfi_plan"] for x in g):
             r["force_out"] = True
             fixed["legacy"] += 1
+            continue
+        if _PO_WORDS.search(r["base_name"]):          # plan/option written in the name itself, e.g. "... - Direct Plan - Growth"
+            fixed["named"] += 1                         # (no "Direct" in the name = Regular plan)
             continue
         alt = names.get(r["scheme_code"], "")
         if alt and _PO_WORDS.search(alt):
             r["scheme_name"] = alt
             fixed["mfapi"] += 1
         else:
-            todo_infer.setdefault((r["base_name"].lower(), r["section"]), []).append(r)
+            todo_infer.setdefault(gkey(r), []).append(r)
     for rows in todo_infer.values():
         growth = sorted([r for r in rows if r["isin_reinv"] in ("", "-")], key=lambda r: r["nav"])
         if len(growth) == 2 and growth[0]["nav"] != growth[1]["nav"]:
@@ -557,8 +561,9 @@ def fill_missing_plan_option(recs, use_mfapi=True):
         for r in rows:
             r["force_out"] = True
             fixed["unknown"] += 1
-    log.info("AMFI rows with blank Plan/Option: %d - named from mfapi.in %d, inferred %d, legacy plans left out %d, "
-             "could not identify %d", len(blank), fixed["mfapi"], fixed["inferred"], fixed["legacy"], fixed["unknown"])
+    log.info("Rows with blank Plan/Option: %d - plan in the name %d, named from mfapi.in %d, inferred %d, "
+             "legacy plans left out %d, could not identify %d", len(blank), fixed["named"], fixed["mfapi"],
+             fixed["inferred"], fixed["legacy"], fixed["unknown"])
 
 
 def step_daily(con, text):
