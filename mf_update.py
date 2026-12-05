@@ -372,7 +372,7 @@ _CAT_ALIASES = {
     "Hybrid": {"balanced advantage dynamic asset allocation": "dynamic asset allocation or balanced advantage",
                "balanced advantage": "dynamic asset allocation or balanced advantage"},
     "Other": {"fund of funds scheme domestic": "fof domestic", "fund of funds investing overseas": "fof overseas",
-              "equity etf": "other etfs", "debt etf": "other etfs", "hybrid etf": "other etfs", "silver etf": "other etfs",
+              "equity etf": "other etfs", "debt etf": "other etfs", "hybrid etf": "other etfs",
               "other etf": "other etfs", "etfs investing overseas": "other etfs"},
 }
 _DISPLAY = {"banking and psu": "Banking and PSU", "dynamic bond": "Dynamic Bond", "floater": "Floater", "gilt": "Gilt",
@@ -381,7 +381,8 @@ _DISPLAY = {"banking and psu": "Banking and PSU", "dynamic bond": "Dynamic Bond"
             "ultra short duration": "Ultra Short Duration", "low duration": "Low Duration", "liquid": "Liquid", "overnight": "Overnight",
             "money market": "Money Market", "corporate bond": "Corporate Bond", "credit risk": "Credit Risk", "elss": "ELSS",
             "sectoral thematic": "Sectoral/ Thematic", "dynamic asset allocation or balanced advantage": "Dynamic Asset Allocation or Balanced Advantage",
-            "fof domestic": "FoF Domestic", "fof overseas": "FoF Overseas", "other etfs": "Other ETFs", "index": "Index Funds"}
+            "fof domestic": "FoF Domestic", "fof overseas": "FoF Overseas", "other etfs": "Other ETFs", "index": "Index Funds",
+            "gold etf": "Gold ETF", "silver etf": "Silver ETF"}
 _NAME_RULES = {   # used when the heading is too vague (plain "Income", "Gilt", "Growth", debt "Sectoral")
     "Debt": [(r"banking\s*(and|&)\s*psu", "banking and psu"), (r"corporate bond", "corporate bond"), (r"credit risk", "credit risk"),
              (r"dynamic bond", "dynamic bond"), (r"floater|floating", "floater"),
@@ -465,6 +466,17 @@ def classify(rec, primary=None):
     else:
         rec["option"] = "Other"
     rec["asset_class"], rec["category"] = canonical_section(rec["section"], rec.get("base_name") or name, primary or {})
+    if "etf" in rec["category"].lower():
+        # ETFs have one plan and no Growth/IDCW options, so the name usually says neither: count them as
+        # Direct (no distributor commission) + Growth, and give gold and silver ETFs their own categories.
+        if rec["option"] == "Other":
+            rec["option"] = "Growth"
+        rec["plan"] = "Direct"
+        base = rec.get("base_name") or name
+        if re.search(r"\bsilver\b", base, re.I):
+            rec["category"] = "Silver ETF"
+        elif re.search(r"\bgold\b", base, re.I):
+            rec["category"] = (primary or {}).get(("Other", "gold etf"), "Gold ETF")
     rec["category_id"] = re.sub(r"[^a-z0-9]+", "_", f"{rec['asset_class']}_{rec['category']}".lower()).strip("_")
     lname = re.sub(r"\(existing number of segregated portfolios?[^)]*\)", "", name.lower())
     rec["in_universe"] = int(not rec.get("force_out") and rec["scheme_type"] in SCHEME_TYPES and rec["plan"] in PLANS
@@ -517,7 +529,8 @@ def fill_missing_plan_option(recs, use_mfapi=True):
       2. else take the full scheme name from mfapi.in's scheme list (it still carries 'Direct Plan - Growth' etc.)
       3. else infer: rows without a reinvestment ISIN are Growth; of two such rows, the higher NAV is Direct
          (Direct plans have lower costs, so their NAV is always higher than the Regular plan of the same fund)."""
-    blank = [r for r in recs if r.get("amfi_plan") is not None and (not r["amfi_plan"] or not r["amfi_option"])]
+    blank = [r for r in recs if r.get("amfi_plan") is not None and (not r["amfi_plan"] or not r["amfi_option"])
+             and not re.search(r"\betfs?\b|exchange traded", r["section"] or "", re.I)]   # ETFs: single plan, handled in classify
     if not blank:
         return
     gkey = lambda r: (clean_name(r["base_name"]).lower(), r["section"])     # same fund, whatever plan text is in the name
