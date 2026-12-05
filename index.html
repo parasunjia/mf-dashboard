@@ -132,13 +132,13 @@ a.fl { color:var(--ink); text-decoration:none; } a.fl:hover { text-decoration:un
     <button data-tab="today">Today</button>
     <button data-tab="cat" class="on">Category overview</button>
     <button data-tab="roll">Rolling returns</button>
+    <button data-tab="fund">Fund details</button>
     <button data-tab="amc">AMC view</button>
     <button data-tab="cmp">Compare funds</button>
     <button data-tab="league">Category league</button>
     <button data-tab="idx">Indices</button>
     <button data-tab="val">Market valuation</button>
     <button data-tab="rel">Relative value</button>
-    <button data-tab="fund">Fund details</button>
   </nav>
   <button class="btn small" id="themeBtn" title="Switch light / dark">◐ Theme</button>
 </header>
@@ -242,6 +242,8 @@ a.fl { color:var(--ink); text-decoration:none; } a.fl:hover { text-decoration:un
     <div class="controls">
       <label>AMC <select id="aAmc" style="min-width:280px"></select></label>
       <span class="note" style="align-self:center">Shows every fund of the AMC in the selected plan and asset classes. Category average / median are across <b>all</b> funds in that category.</span>
+      <span style="flex:1"></span>
+      <button class="btn" id="amcCsv" style="align-self:end">Download CSV</button>
     </div>
     <div class="card">
       <h2 id="amcTitle">AMC funds</h2><p class="sub" id="amcSub"></p>
@@ -444,6 +446,7 @@ async function loadMany(keys) {                       // keys: [[cat, plan]]
 
 /* ============================== settings ============================== */
 const ALL_P = ["1W", "1M", "3M", "6M", "YTD", "1Y", "2Y", "3Y", "5Y", "7Y", "10Y", "SI"];
+const DEFAULT_PER = ["1M", "3M", "6M", "YTD", "1Y", "2Y", "3Y", "5Y"];
 function settings() {
   const me = $("#fME").checked;
   let end = $("#fDate").value || S.sum.as_of;
@@ -646,11 +649,13 @@ function makePicker(root, onPick, opt = {}) {
 /* ============================== shared fund table ============================== */
 let cPer;   // period multiselect
 function columns(s) {
-  const per = cPer ? cPer.value : ["1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y"];
+  const per = cPer ? cPer.value : DEFAULT_PER;
   const nY = +$("#cYears").value, Y = +s.end.slice(0, 4);
   const cols = [];
-  ALL_P.filter(p => per.includes(p)).forEach((p, i) => cols.push({ key: "tr:" + p, label: p, grp: "tr", first: i === 0, kind: "ret" }));
-  for (let y = Y - 1, i = 0; y >= Y - nY; y--, i++) cols.push({ key: "cy:" + y, label: String(y), grp: "cy", first: i === 0, kind: "ret" });
+  ALL_P.filter(p => per.includes(p) && p !== "YTD").forEach((p, i) => cols.push({ key: "tr:" + p, label: p, grp: "tr", first: i === 0, kind: "ret" }));
+  // YTD sits with the calendar years, just before the last full year (it is the current calendar year so far)
+  if (per.includes("YTD")) cols.push({ key: "tr:YTD", label: "YTD", grp: "cy", first: true, kind: "ret" });
+  for (let y = Y - 1, i = per.includes("YTD") ? 1 : 0; y >= Y - nY; y--, i++) cols.push({ key: "cy:" + y, label: String(y), grp: "cy", first: i === 0, kind: "ret" });
   if ($("#cRisk").checked) {
     cols.push({ key: "sd", label: "Std dev", grp: "rk", first: true, kind: "pct" });
     cols.push({ key: "beta", label: "Beta", grp: "rk", kind: "num" });
@@ -662,7 +667,7 @@ function cellVal(col, v) { return col.kind === "num" ? fmtN(v) : fmtP(v); }
 function tableHTML(groups, s, { checkbox = true, showAmc = false, cols: customCols = null, grpLabel: customLabel = null, sort = null } = {}) {
   const cols = customCols || columns(s);
   const SORT = sort || S.sort;
-  const grpLabel = customLabel || { tr: `Returns as on ${fmtD(s.end)}${s.me ? " (month-end)" : ""} · ≤1Y absolute, >1Y CAGR`, cy: "Calendar year", rk: `Risk · ${s.riskP} · ${s.riskF === "M" ? "monthly" : "daily"}` };
+  const grpLabel = customLabel || { tr: `Returns as on ${fmtD(s.end)}${s.me ? " (month-end)" : ""} · ≤1Y absolute, >1Y CAGR`, cy: "Calendar year (YTD = this year so far)", rk: `Risk · ${s.riskP} · ${s.riskF === "M" ? "monthly" : "daily"}` };
   let h = `<table><thead><tr><th class="l name" colspan="1"></th>${checkbox ? "<th></th>" : ""}${showAmc ? "<th></th>" : ""}<th></th><th></th>`;
   let lastG = null, span = 0; const spans = [];
   cols.forEach(c => { if (c.grp !== lastG) { if (lastG) spans.push([lastG, span]); lastG = c.grp; span = 0; } span++; }); if (lastG) spans.push([lastG, span]);
@@ -742,17 +747,24 @@ async function renderCategory() {
   const card = $("#catChartCard");
   if (groups.length === 1) {
     const g = groups[0], per = store.get("chartP", "1Y");
-    card.innerHTML = `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end"><div><h2>${esc(g.calc.name)} · ${per} return by fund (ranked)</h2><p class="sub" style="margin:0">Line = category average</p></div>
+    card.innerHTML = `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end"><div><h2>${esc(g.calc.name)} · ${per} return by fund (ranked)</h2><p class="sub" style="margin:0">Solid line = category average${g.calc.bm ? ` · dashed line = benchmark (${esc(g.calc.bm.label)})` : ""}</p></div>
       <label style="font-size:12px;color:var(--ink-2)">Chart period <select id="chartP">${ALL_P.map(p => `<option ${p === per ? "selected" : ""}>${p}</option>`).join("")}</select></label></div><div id="catChart"></div></div>`;
     $("#chartP").onchange = e => { store.set("chartP", e.target.value); renderCategory(); };
     const rows = g.codes.map(c => [c, g.calc.rows.get(c).tr[per]]).filter(x => x[1] != null).sort((a, b) => a[1] - b[1]);
-    const avg = g.calc.stats["tr:" + per]?.avg;
+    const avg = g.calc.stats["tr:" + per]?.avg, bm = g.calc.bm ? g.calc.get(g.calc.bm, "tr:" + per) : null, bmLab = g.calc.bm?.label;
+    // reference lines: category average (solid) and benchmark (dashed); labels point away from each other
+    const refs = [[avg, `Avg ${fmtP(avg)}`, css("--ink-2"), "solid"], [bm, `${bmLab} ${fmtP(bm)}`, css("--s2"), "dash"]].filter(r => r[0] != null);
+    const hiRef = refs.length === 2 ? (refs[0][0] >= refs[1][0] ? 0 : 1) : -1;
     if (rows.length) plot("catChart", [{ type: "bar", orientation: "h", x: rows.map(r => r[1] * 100), y: rows.map(r => S.byCode.get(r[0]).n), marker: { color: css("--s1"), cornerradius: 4 },
         customdata: rows.map(r => g.calc.ranks["tr:" + per].get(r[0])?.r), hovertemplate: "<b>%{y}</b><br>%{x:.2f}%  (rank %{customdata})<extra></extra>" }],
-      { height: Math.max(240, Math.min(rows.length * 18 + 60, 1900)), hovermode: "closest", margin: { l: 280, r: 30, t: 28, b: 36 }, bargap: 0.35,
+      { height: Math.max(240, Math.min(rows.length * 18 + 60, 1900)), hovermode: "closest", margin: { l: 280, r: 70, t: 28, b: 36 }, bargap: 0.35,
         xaxis: { ticksuffix: "%" }, yaxis: { automargin: true, tickfont: { size: 11, color: css("--ink-2") }, showline: false, gridcolor: "rgba(0,0,0,0)" },
-        shapes: avg != null ? [{ type: "line", x0: avg * 100, x1: avg * 100, yref: "paper", y0: 0, y1: 1, line: { color: css("--ink-2"), width: 1.5 } }] : [],
-        annotations: avg != null ? [{ x: avg * 100, yref: "paper", y: 1, yanchor: "bottom", text: `Avg ${fmtP(avg)}`, showarrow: false, font: { size: 11, color: css("--ink-2") } }] : [] });
+        shapes: refs.map(([v, , col, dash]) => ({ type: "line", layer: "below", x0: v * 100, x1: v * 100, yref: "paper", y0: 0, y1: 1, line: { color: col, width: 1.5, dash } })),
+        annotations: [...refs.map(([v, t, col], i) => ({ x: v * 100, yref: "paper", y: 1, yanchor: "bottom", xanchor: hiRef < 0 ? "center" : i === hiRef ? "left" : "right",
+          text: hiRef < 0 ? t : i === hiRef ? " " + t : t + " ", showarrow: false, font: { size: 11, color: col } })),
+          // value at the end of each bar, on a small background patch so reference lines don't run through it
+          ...rows.map(r => ({ x: r[1] * 100, y: S.byCode.get(r[0]).n, xanchor: r[1] >= 0 ? "left" : "right", xshift: r[1] >= 0 ? 4 : -4, text: fmtP(r[1]),
+            showarrow: false, bgcolor: css("--surface"), borderpad: 1, font: { size: 10, color: css("--ink-2") } }))] });
     else $("#catChart").innerHTML = `<div class="empty">No fund has ${per} history.</div>`;
   } else card.innerHTML = "";
 }
@@ -1781,7 +1793,8 @@ async function init() {
     onChange: () => { fCat.setOptions(catOptions()); fillAmc(); onFilter(); } });
   const firstCat = (S.sum.categories.find(c => /large cap/i.test(c.name)) || S.sum.categories[0]).id;
   fCat = MultiSelect($("#fCat"), { options: catOptions(), selected: F.cat || [firstCat], allText: "All categories", search: true, onChange: onFilter });
-  cPer = MultiSelect($("#cPer"), { options: ALL_P.map(p => ({ value: p, label: p })), selected: F.per || ["1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y"], allText: "All periods", onChange: onFilter });
+  if (!SIFU && F.per && !F.per.includes("2Y") && !store.get("added2Y", false)) { F.per.push("2Y"); store.set("added2Y", true); }   // one-time: show the new 2Y column
+  cPer = MultiSelect($("#cPer"), { options: ALL_P.map(p => ({ value: p, label: p })), selected: F.per || DEFAULT_PER, allText: "All periods", onChange: onFilter });
   fillBmk(); fillBench(); fillAmc();
   $("#fPlan").onchange = () => { fCat.setOptions(catOptions()); fillBench(); fillAmc(); S.picked.clear(); onFilter(); };
   ["#fDate", "#fME", "#fRiskP", "#fRiskF", "#fBench", "#fBmk", "#cYears", "#cRisk"].forEach(id => $(id).onchange = onFilter);
@@ -1804,6 +1817,8 @@ async function init() {
   $("#cmpClear").onclick = () => { S.cmp = []; store.set("cmp", S.cmp); renderCompare(); };
   $("#cmpChips").onclick = e => { const b = e.target.closest("button[data-rm]"); if (!b) return; const rm = /^\d+$/.test(b.dataset.rm) ? +b.dataset.rm : b.dataset.rm; S.cmp = S.cmp.filter(x => x.c !== rm); store.set("cmp", S.cmp); renderCompare(); };
   $("#cmpBody").addEventListener("click", e => { const a = e.target.closest("a[data-fund]"); if (a) { e.preventDefault(); openFund(+a.dataset.fund); } });
+  $("#amcCsv").onclick = () => { const a = $("#aAmc").value || "amc";
+    tableToCsv($("#amcTable"), `${a.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "")}_${$("#fPlan").value === "D" ? "Direct" : "Regular"}_returns_${settings().end}.csv`); };
   // relative value
   { const bs = S.sum.benchmarks || [], opts = IDX_GROUPS.map(g => { const l = bs.filter(b => (b.group || "Broad market") === g); return l.length ? `<optgroup label="${g}">${l.map(b => `<option value="${esc(b.id)}">${esc(b.label)}</option>`).join("")}</optgroup>` : ""; }).join("");
     $("#rA").innerHTML = opts; $("#rB").innerHTML = opts;
