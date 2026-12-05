@@ -165,6 +165,11 @@ a.fl { color:var(--ink); text-decoration:none; } a.fl:hover { text-decoration:un
       <label>Return periods <div class="ms" id="cPer"></div></label>
       <label>Calendar years <select id="cYears"><option value="0">None</option><option value="3">Last 3</option><option value="5" selected>Last 5</option><option value="10">Last 10</option></select></label>
       <label class="chk" style="flex-direction:row;align-items:center;gap:6px;font-size:13px;color:var(--ink);padding-bottom:7px"><input type="checkbox" id="cRisk" checked> Risk (SD, Beta, Max DD)</label>
+      <span class="cusep" style="border-left:1px solid var(--border);align-self:stretch"></span>
+      <label class="chk" style="flex-direction:row;align-items:center;gap:6px;font-size:13px;color:var(--ink);padding-bottom:7px" title="Adds Return, Annualised return, Std dev, Max drawdown and Beta for any From–To period"><input type="checkbox" id="cuOn"> Custom period</label>
+      <label class="cuf">From <input type="date" id="cuFrom"></label>
+      <label class="cuf">To <input type="date" id="cuTo" title="Leave empty to use the 'Returns as on' date"></label>
+      <label class="cuf">Quick pick <select id="cuQuick"><option value="">—</option><option value="fy">This FY to date</option><option value="lfy">Last FY</option><option value="cy">This calendar year</option><option value="lcy">Last calendar year</option><option value="covid">Covid crash (20-Feb-2020 → 23-Mar-2020)</option><option value="covr">Covid recovery (23-Mar-2020 → 31-Dec-2021)</option></select></label>
       <span style="flex:1"></span>
       <button class="btn" id="csvBtn">Download CSV</button>
       <button class="btn primary" id="toCompare" disabled>Compare selected (0)</button>
@@ -453,9 +458,21 @@ function settings() {
   if (end > S.sum.as_of) end = S.sum.as_of;
   let note = "";
   if (me) { let e = endOfMonth(end); if (e > S.sum.as_of) { e = monthEndBack(end, 1); note = " (current month not finished, so previous month-end used)"; } end = e; }
-  return { end, me, note, plan: $("#fPlan").value, riskP: $("#fRiskP").value, riskF: $("#fRiskF").value, bench: $("#fBench").value, bmPick: $("#fBmk").value || "default" };
+  // custom period (Category overview): From / To; To defaults to the as-on date
+  let cu = null;
+  if ($("#cuOn")?.checked) { const from = $("#cuFrom").value; let to = $("#cuTo").value || end; if (to > S.sum.as_of) to = S.sum.as_of;
+    if (from && from < to) cu = { from, to }; }
+  return { end, me, note, cu, plan: $("#fPlan").value, riskP: $("#fRiskP").value, riskF: $("#fRiskF").value, bench: $("#fBench").value, bmPick: $("#fBmk").value || "default" };
 }
-const setKey = s => [s.end, s.me, s.riskP, s.riskF, s.bench, s.bmPick].join("|");
+const setKey = s => [s.end, s.me, s.riskP, s.riskF, s.bench, s.bmPick, s.cu ? s.cu.from + ">" + s.cu.to : ""].join("|");
+/* custom period: absolute return, CAGR (only if longer than 1 year), and std dev / beta / max drawdown inside the period
+   (std dev from daily or monthly returns, following "Risk based on"). The series must have a NAV on or before From. */
+function customMetrics(f, bench, cu, freq) {
+  if (!cu || !f || !f.d.length || f.d[0] > cu.from) return null;
+  const ret = pointReturn(f, cu.from, cu.to, true), long = daysBetween(cu.from, cu.to) > DIY;
+  const rk = riskMetrics(f, bench, cu.from, cu.to, freq, false) || {};
+  return { ret, cagr: long ? pointReturn(f, cu.from, cu.to, false) : null, sd: rk.sd ?? null, mdd: rk.mdd ?? null, beta: rk.beta ?? null };
+}
 /* ---- benchmark indices (NSE TRI), mapped per category in summary.json ---- */
 const BENCH = new Map();
 function benchMeta(id) { return (S.sum.benchmarks || []).find(b => b.id === id) || null; }
@@ -488,7 +505,7 @@ function statsAndRanks(rows, metricKeys, get) {
     const vals = new Map(); rows.forEach((m, c) => vals.set(c, get(m, k)));
     const arr = [...vals.values()].filter(v => v != null && isFinite(v));
     stats[k] = { avg: mean(arr), med: median(arr), max: arr.length ? Math.max(...arr) : null, n: arr.length };
-    if (k.startsWith("tr:") || k.startsWith("cy:")) ranks[k] = rankMap(vals);
+    if (k.startsWith("tr:") || k.startsWith("cy:") || k === "cu:ret" || k === "cu:cagr") ranks[k] = rankMap(vals);
   }
   return { stats, ranks };
 }
@@ -504,10 +521,10 @@ async function calcIndexGroup(group, s) {
   metas.forEach((m, i) => {
     const f = sers[i]; if (!f) return; const i1 = idx(f.d, s.end); if (i1 < 0 || daysBetween(f.d[i1], s.end) > 10) return;
     const tr = {}; ALL_P.forEach(p => tr[p] = p === "SI" ? null : trailing(f, p, s.end, s.me));
-    rows.set("IDX:" + m.id, { code: "IDX:" + m.id, nav: f.v[i1], navDate: f.d[i1], inc: f.d[0], tr, cy: calendarYears(f, s.end), risk: riskMetrics(f, ref, riskStart, s.end, s.riskF, s.me) || {} });
+    rows.set("IDX:" + m.id, { code: "IDX:" + m.id, nav: f.v[i1], navDate: f.d[i1], inc: f.d[0], tr, cy: calendarYears(f, s.end), risk: riskMetrics(f, ref, riskStart, s.end, s.riskF, s.me) || {}, cu: customMetrics(f, ref, s.cu, s.riskF) || {} });
   });
-  const metricKeys = [...ALL_P.map(p => "tr:" + p)]; const Y = +s.end.slice(0, 4); for (let y = Y - 1; y >= Y - 10; y--) metricKeys.push("cy:" + y); metricKeys.push("sd", "beta", "mdd");
-  const get = (m, k) => k.startsWith("tr:") ? m.tr[k.slice(3)] : k.startsWith("cy:") ? m.cy[k.slice(3)] : m.risk[k];
+  const metricKeys = [...ALL_P.map(p => "tr:" + p), "cu:ret", "cu:cagr", "cu:sd", "cu:mdd", "cu:beta"]; const Y = +s.end.slice(0, 4); for (let y = Y - 1; y >= Y - 10; y--) metricKeys.push("cy:" + y); metricKeys.push("sd", "beta", "mdd");
+  const get = (m, k) => k.startsWith("tr:") ? m.tr[k.slice(3)] : k.startsWith("cy:") ? m.cy[k.slice(3)] : k.startsWith("cu:") ? m.cu?.[k.slice(3)] : m.risk[k];
   const { stats, ranks } = statsAndRanks(rows, metricKeys, get);
   const out = { cat: "idx:" + group, plan: "", name: group, ac: "NSE indices", kind: "idx", rows, stats, ranks, get, tri: null, bm: null, beat: {}, refLabel: ref?.label || "–" };
   S.calc.set(key, out); return out;
@@ -526,24 +543,25 @@ async function calcCategory(cat, plan, s) {
     const i1 = idx(f.d, s.end);
     if (i1 < 0 || daysBetween(f.d[i1], s.end) > 10) continue;       // not launched yet / no NAV near that date
     const tr = {}; ALL_P.forEach(p => tr[p] = trailing(f, p, s.end, s.me));
-    rows.set(code, { code, nav: f.v[i1], navDate: f.d[i1], inc: f.d[0], tr, cy: calendarYears(f, s.end), risk: riskMetrics(f, bench, riskStart, s.end, s.riskF, s.me) || {} });
+    rows.set(code, { code, nav: f.v[i1], navDate: f.d[i1], inc: f.d[0], tr, cy: calendarYears(f, s.end), risk: riskMetrics(f, bench, riskStart, s.end, s.riskF, s.me) || {},
+      cu: customMetrics(f, bench, s.cu, s.riskF) || {} });
   }
-  const metricKeys = [...ALL_P.map(p => "tr:" + p)];
+  const metricKeys = [...ALL_P.map(p => "tr:" + p), "cu:ret", "cu:cagr", "cu:sd", "cu:mdd", "cu:beta"];
   const years = []; const Y = +s.end.slice(0, 4); for (let y = Y - 1; y >= Y - 10; y--) { years.push(y); metricKeys.push("cy:" + y); }
   metricKeys.push("sd", "beta", "mdd");
-  const get = (m, k) => k.startsWith("tr:") ? m.tr[k.slice(3)] : k.startsWith("cy:") ? m.cy[k.slice(3)] : m.risk[k];
+  const get = (m, k) => k.startsWith("tr:") ? m.tr[k.slice(3)] : k.startsWith("cy:") ? m.cy[k.slice(3)] : k.startsWith("cu:") ? m.cu?.[k.slice(3)] : m.risk[k];
   const stats = {}, ranks = {};
   for (const k of metricKeys) {
     const vals = new Map(); rows.forEach((m, c) => vals.set(c, get(m, k)));
     const arr = [...vals.values()].filter(v => v != null && isFinite(v));
     stats[k] = { avg: mean(arr), med: median(arr), max: arr.length ? Math.max(...arr) : null, n: arr.length };
-    if (k.startsWith("tr:") || k.startsWith("cy:")) ranks[k] = rankMap(vals);
+    if (k.startsWith("tr:") || k.startsWith("cy:") || k === "cu:ret" || k === "cu:cagr") ranks[k] = rankMap(vals);
   }
   let bm = null, beat = {};
   if (tri) {
     const tr = {}; ALL_P.forEach(p => tr[p] = p === "SI" ? null : trailing(tri, p, s.end, s.me));
-    bm = { label: tri.label, tr, cy: calendarYears(tri, s.end), risk: riskMetrics(tri, bench, riskStart, s.end, s.riskF, s.me) || {} };
-    beat = beatCounts(rows, bm, metricKeys.filter(k => k.startsWith("tr:") || k.startsWith("cy:")), get);
+    bm = { label: tri.label, tr, cy: calendarYears(tri, s.end), risk: riskMetrics(tri, bench, riskStart, s.end, s.riskF, s.me) || {}, cu: customMetrics(tri, bench, s.cu, s.riskF) || {} };
+    beat = beatCounts(rows, bm, metricKeys.filter(k => k.startsWith("tr:") || k.startsWith("cy:") || k === "cu:ret" || k === "cu:cagr"), get);
   }
   const out = { cat, plan, name: file.name, ac: file.ac, rows, stats, ranks, get, riskStart, file, tri, bm, beat };
   S.calc.set(key, out);
@@ -652,6 +670,8 @@ function columns(s) {
   const per = cPer ? cPer.value : DEFAULT_PER;
   const nY = +$("#cYears").value, Y = +s.end.slice(0, 4);
   const cols = [];
+  if (s.cu) [["ret", "Return", "ret"], ["cagr", "Annualised", "ret"], ["sd", "Std dev", "pct"], ["mdd", "Max DD", "pct"], ["beta", "Beta", "num"]]
+    .forEach(([k, l, kind], i) => cols.push({ key: "cu:" + k, label: l, grp: "cu", first: i === 0, kind }));
   ALL_P.filter(p => per.includes(p) && p !== "YTD").forEach((p, i) => cols.push({ key: "tr:" + p, label: p, grp: "tr", first: i === 0, kind: "ret" }));
   // YTD sits with the calendar years, just before the last full year (it is the current calendar year so far)
   if (per.includes("YTD")) cols.push({ key: "tr:YTD", label: "YTD", grp: "cy", first: true, kind: "ret" });
@@ -667,7 +687,7 @@ function cellVal(col, v) { return col.kind === "num" ? fmtN(v) : fmtP(v); }
 function tableHTML(groups, s, { checkbox = true, showAmc = false, cols: customCols = null, grpLabel: customLabel = null, sort = null } = {}) {
   const cols = customCols || columns(s);
   const SORT = sort || S.sort;
-  const grpLabel = customLabel || { tr: `Returns as on ${fmtD(s.end)}${s.me ? " (month-end)" : ""} · ≤1Y absolute, >1Y CAGR`, cy: "Calendar year (YTD = this year so far)", rk: `Risk · ${s.riskP} · ${s.riskF === "M" ? "monthly" : "daily"}` };
+  const grpLabel = customLabel || { tr: `Returns as on ${fmtD(s.end)}${s.me ? " (month-end)" : ""} · ≤1Y absolute, >1Y CAGR`, cy: "Calendar year (YTD = this year so far)", cu: s.cu ? `Custom · ${fmtD(s.cu.from)} → ${fmtD(s.cu.to)} · risk ${s.riskF === "M" ? "monthly" : "daily"}${s.riskF === "M" && daysBetween(s.cu.from, s.cu.to) < 120 ? " (too short for monthly std dev: set 'Risk based on' to Daily)" : ""}` : "", rk: `Risk · ${s.riskP} · ${s.riskF === "M" ? "monthly" : "daily"}` };
   let h = `<table><thead><tr><th class="l name" colspan="1"></th>${checkbox ? "<th></th>" : ""}${showAmc ? "<th></th>" : ""}<th></th><th></th>`;
   let lastG = null, span = 0; const spans = [];
   cols.forEach(c => { if (c.grp !== lastG) { if (lastG) spans.push([lastG, span]); lastG = c.grp; span = 0; } span++; }); if (lastG) spans.push([lastG, span]);
@@ -746,17 +766,18 @@ async function renderCategory() {
   // ranked chart only when one category is selected
   const card = $("#catChartCard");
   if (groups.length === 1) {
-    const g = groups[0], per = store.get("chartP", "1Y");
-    card.innerHTML = `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end"><div><h2>${esc(g.calc.name)} · ${per} return by fund (ranked)</h2><p class="sub" style="margin:0">Solid line = category average${g.calc.bm ? ` · dashed line = benchmark (${esc(g.calc.bm.label)})` : ""}</p></div>
-      <label style="font-size:12px;color:var(--ink-2)">Chart period <select id="chartP">${ALL_P.map(p => `<option ${p === per ? "selected" : ""}>${p}</option>`).join("")}</select></label></div><div id="catChart"></div></div>`;
+    const g = groups[0]; let per = store.get("chartP", "1Y"); if (per === "Custom" && !s.cu) per = "1Y";
+    const isCu = per === "Custom", rkey = isCu ? "cu:ret" : "tr:" + per, perLab = isCu ? `custom ${fmtD(s.cu.from)} → ${fmtD(s.cu.to)}` : per;
+    card.innerHTML = `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end"><div><h2>${esc(g.calc.name)} · ${perLab} return by fund (ranked)</h2><p class="sub" style="margin:0">Solid line = category average${g.calc.bm ? ` · dashed line = benchmark (${esc(g.calc.bm.label)})` : ""}</p></div>
+      <label style="font-size:12px;color:var(--ink-2)">Chart period <select id="chartP">${[...ALL_P, ...(s.cu ? ["Custom"] : [])].map(p => `<option ${p === per ? "selected" : ""}>${p}</option>`).join("")}</select></label></div><div id="catChart"></div></div>`;
     $("#chartP").onchange = e => { store.set("chartP", e.target.value); renderCategory(); };
-    const rows = g.codes.map(c => [c, g.calc.rows.get(c).tr[per]]).filter(x => x[1] != null).sort((a, b) => a[1] - b[1]);
-    const avg = g.calc.stats["tr:" + per]?.avg, bm = g.calc.bm ? g.calc.get(g.calc.bm, "tr:" + per) : null, bmLab = g.calc.bm?.label;
+    const rows = g.codes.map(c => [c, g.calc.get(g.calc.rows.get(c), rkey)]).filter(x => x[1] != null).sort((a, b) => a[1] - b[1]);
+    const avg = g.calc.stats[rkey]?.avg, bm = g.calc.bm ? g.calc.get(g.calc.bm, rkey) : null, bmLab = g.calc.bm?.label;
     // reference lines: category average (solid) and benchmark (dashed); labels point away from each other
     const refs = [[avg, `Avg ${fmtP(avg)}`, css("--ink-2"), "solid"], [bm, `${bmLab} ${fmtP(bm)}`, css("--s2"), "dash"]].filter(r => r[0] != null);
     const hiRef = refs.length === 2 ? (refs[0][0] >= refs[1][0] ? 0 : 1) : -1;
     if (rows.length) plot("catChart", [{ type: "bar", orientation: "h", x: rows.map(r => r[1] * 100), y: rows.map(r => S.byCode.get(r[0]).n), marker: { color: css("--s1"), cornerradius: 4 },
-        customdata: rows.map(r => g.calc.ranks["tr:" + per].get(r[0])?.r), hovertemplate: "<b>%{y}</b><br>%{x:.2f}%  (rank %{customdata})<extra></extra>" }],
+        customdata: rows.map(r => g.calc.ranks[rkey].get(r[0])?.r), hovertemplate: "<b>%{y}</b><br>%{x:.2f}%  (rank %{customdata})<extra></extra>" }],
       { height: Math.max(240, Math.min(rows.length * 18 + 60, 1900)), hovermode: "closest", margin: { l: 280, r: 70, t: 28, b: 36 }, bargap: 0.35,
         xaxis: { ticksuffix: "%" }, yaxis: { automargin: true, tickfont: { size: 11, color: css("--ink-2") }, showline: false, gridcolor: "rgba(0,0,0,0)" },
         shapes: refs.map(([v, , col, dash]) => ({ type: "line", layer: "below", x0: v * 100, x1: v * 100, yref: "paper", y0: 0, y1: 1, line: { color: col, width: 1.5, dash } })),
@@ -765,7 +786,7 @@ async function renderCategory() {
           // value at the end of each bar, on a small background patch so reference lines don't run through it
           ...rows.map(r => ({ x: r[1] * 100, y: S.byCode.get(r[0]).n, xanchor: r[1] >= 0 ? "left" : "right", xshift: r[1] >= 0 ? 4 : -4, text: fmtP(r[1]),
             showarrow: false, bgcolor: css("--surface"), borderpad: 1, font: { size: 10, color: css("--ink-2") } }))] });
-    else $("#catChart").innerHTML = `<div class="empty">No fund has ${per} history.</div>`;
+    else $("#catChart").innerHTML = `<div class="empty">No fund has ${isCu ? "history covering the custom period" : per + " history"}.</div>`;
   } else card.innerHTML = "";
 }
 function updatePickBtn() { ["#toCompare", "#idxToCompare"].forEach(id => { const b = $(id); if (!b) return; b.textContent = `Compare selected (${S.picked.size})`; b.disabled = !S.picked.size; }); }
@@ -1067,13 +1088,16 @@ function divColor(t) {                                   // t in [-1, 1] -> [bac
 function renderScatter(groups, s) {
   const box = $("#catScatter");
   if (!groups.length) { box.innerHTML = ""; return; }
-  const per = store.get("scatP", "3Y"), only = store.get("scatCat", "all");
+  let per = store.get("scatP", "3Y"); if (per === "Custom" && !s.cu) per = "3Y";
+  const only = store.get("scatCat", "all"), isCu = per === "Custom";
+  const cuAnn = isCu && daysBetween(s.cu.from, s.cu.to) > DIY, yKey = isCu ? (cuAnn ? "cu:cagr" : "cu:ret") : "tr:" + per, xKey = isCu ? "cu:sd" : "sd";
+  const xOf = (calc, m) => calc.get(m, xKey), yOf = (calc, m) => calc.get(m, yKey);
   const gs = only !== "all" && groups.some(g => g.calc.cat === only) ? groups.filter(g => g.calc.cat === only) : groups;
   const many = gs.length > 8, col = SERIES();
   box.innerHTML = `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end">
-      <div><h2>Risk vs return</h2><p class="sub" style="margin:0">Each dot is a fund: Std dev over ${s.riskP} (${s.riskF === "M" ? "monthly" : "daily"}) vs ${per} return, as on ${fmtD(s.end)}. ✕ = category average, ◆ = benchmark${gs.length === 1 ? "; lines split the chart at the category average, so the top-left box is higher return for lower risk" : ""}.</p></div>
+      <div><h2>Risk vs return</h2><p class="sub" style="margin:0">Each dot is a fund: ${isCu ? `custom period ${fmtD(s.cu.from)} → ${fmtD(s.cu.to)}: std dev (${s.riskF === "M" ? "monthly" : "daily"}) vs ${cuAnn ? "annualised" : "absolute"} return` : `Std dev over ${s.riskP} (${s.riskF === "M" ? "monthly" : "daily"}) vs ${per} return, as on ${fmtD(s.end)}`}. ✕ = category average, ◆ = benchmark${gs.length === 1 ? "; lines split the chart at the category average, so the top-left box is higher return for lower risk" : ""}.</p></div>
       <div class="controls" style="margin:0">
-        <label>Return <select id="scatP">${["1Y", "2Y", "3Y", "5Y", "7Y", "10Y", "SI"].map(p => `<option ${p === per ? "selected" : ""}>${p}</option>`).join("")}</select></label>
+        <label>Return <select id="scatP">${["1Y", "2Y", "3Y", "5Y", "7Y", "10Y", "SI", ...(s.cu ? ["Custom"] : [])].map(p => `<option ${p === per ? "selected" : ""}>${p}</option>`).join("")}</select></label>
         ${groups.length > 1 ? `<label>Show <select id="scatCat"><option value="all">All selected categories</option>${groups.map(g => `<option value="${g.calc.cat}" ${g.calc.cat === only ? "selected" : ""}>${esc(g.calc.name)}</option>`).join("")}</select></label>` : ""}
       </div></div><div id="scatChart"></div>${many ? `<p class="note">More than 8 categories: dots share one colour; hover a dot to see its category, or pick one category above.</p>` : ""}</div>`;
   $("#scatP").onchange = e => { store.set("scatP", e.target.value); renderScatter(groups, s); };
@@ -1081,12 +1105,12 @@ function renderScatter(groups, s) {
   const traces = [], shapes = [], ann = [];
   gs.forEach((g, k) => {
     const c = many ? col[0] : col[k % 8];
-    const pts = g.codes.map(code => [code, g.calc.rows.get(code)]).filter(([, m]) => m.risk.sd != null && m.tr[per] != null);
-    traces.push({ type: "scatter", mode: "markers", name: g.calc.name, x: pts.map(p => p[1].risk.sd * 100), y: pts.map(p => p[1].tr[per] * 100),
-      text: pts.map(p => S.byCode.get(p[0]).n), customdata: pts.map(p => [g.calc.name, g.calc.ranks["tr:" + per].get(p[0])?.r ?? "–", g.calc.ranks["tr:" + per].get(p[0])?.n ?? ""]),
+    const pts = g.codes.map(code => [code, g.calc.rows.get(code)]).filter(([, m]) => xOf(g.calc, m) != null && yOf(g.calc, m) != null);
+    traces.push({ type: "scatter", mode: "markers", name: g.calc.name, x: pts.map(p => xOf(g.calc, p[1]) * 100), y: pts.map(p => yOf(g.calc, p[1]) * 100),
+      text: pts.map(p => S.byCode.get(p[0]).n), customdata: pts.map(p => [g.calc.name, g.calc.ranks[yKey].get(p[0])?.r ?? "–", g.calc.ranks[yKey].get(p[0])?.n ?? ""]),
       marker: { color: c, size: 10, line: { color: css("--surface"), width: 2 } }, showlegend: !many,
       hovertemplate: "<b>%{text}</b><br>%{customdata[0]}<br>Return %{y:.2f}%  ·  Std dev %{x:.2f}%<br>Rank %{customdata[1]} of %{customdata[2]}<extra></extra>" });
-    const ax = g.calc.stats.sd.avg, ay = g.calc.stats["tr:" + per].avg;
+    const ax = g.calc.stats[xKey].avg, ay = g.calc.stats[yKey].avg;
     if (ax != null && ay != null) {
       traces.push({ type: "scatter", mode: "markers", name: `${g.calc.name} average`, x: [ax * 100], y: [ay * 100], showlegend: false,
         marker: { symbol: "x-thin", size: 16, color: many ? css("--ink") : c, line: { width: 3, color: many ? css("--ink") : c } },
@@ -1100,12 +1124,12 @@ function renderScatter(groups, s) {
     }
   });
   const seenB = new Set();
-  gs.forEach(g => { const b = g.calc.bm; if (!b || seenB.has(b.label) || b.risk.sd == null || b.tr[per] == null) return; seenB.add(b.label);
-    traces.push({ type: "scatter", mode: "markers", name: b.label, x: [b.risk.sd * 100], y: [b.tr[per] * 100], marker: { symbol: "diamond", size: 13, color: css("--ink"), line: { color: css("--surface"), width: 2 } },
+  gs.forEach(g => { const b = g.calc.bm; if (!b || seenB.has(b.label) || xOf(g.calc, b) == null || yOf(g.calc, b) == null) return; seenB.add(b.label);
+    traces.push({ type: "scatter", mode: "markers", name: b.label, x: [xOf(g.calc, b) * 100], y: [yOf(g.calc, b) * 100], marker: { symbol: "diamond", size: 13, color: css("--ink"), line: { color: css("--surface"), width: 2 } },
       hovertemplate: `<b>${esc(b.label)}</b> (benchmark)<br>Return %{y:.2f}%  ·  Std dev %{x:.2f}%<extra></extra>` }); });
-  if (!traces.some(t => t.x.length)) { $("#scatChart").innerHTML = `<div class="empty">No fund has both ${s.riskP} risk and ${per} return history here.</div>`; return; }
-  plot("scatChart", traces, { height: 460, hovermode: "closest", xaxis: { title: { text: `Std dev, annualised (${s.riskP})` }, ticksuffix: "%" },
-    yaxis: { title: { text: `${per} return${["1Y"].includes(per) ? "" : " (CAGR)"}` }, ticksuffix: "%" }, shapes, annotations: ann, legend: { y: 1.1 } });
+  if (!traces.some(t => t.x.length)) { $("#scatChart").innerHTML = `<div class="empty">No fund has both ${isCu ? "risk and return for the custom period" : `${s.riskP} risk and ${per} return history`} here.</div>`; return; }
+  plot("scatChart", traces, { height: 460, hovermode: "closest", xaxis: { title: { text: `Std dev, annualised (${isCu ? "custom period" : s.riskP})` }, ticksuffix: "%" },
+    yaxis: { title: { text: isCu ? `Custom-period return${cuAnn ? " (annualised)" : " (absolute)"}` : `${per} return${["1Y"].includes(per) ? "" : " (CAGR)"}` }, ticksuffix: "%" }, shapes, annotations: ann, legend: { y: 1.1 } });
 }
 
 /* ---------- Compare: correlation matrix ---------- */
@@ -1741,7 +1765,8 @@ function showTab(t) {
 const RENDER = { rel: () => renderRel(), today: () => renderToday(), cat: () => renderCategory(), roll: () => renderRolling(), amc: () => renderAmc(), cmp: () => renderCompare(), league: () => renderLeague(), idx: () => renderIndices(), val: () => renderVal(), fund: () => renderFund() };
 function rerender() { (RENDER[currentTab()] || RENDER.today)(); }
 function openFund(code) { S.fund = code; showTab("fund"); }
-function saveFilters() { store.set("filters", { plan: $("#fPlan").value, ac: fAc.value, cat: fCat.value, date: $("#fDate").value, me: $("#fME").checked, riskP: $("#fRiskP").value, riskF: $("#fRiskF").value, bench: $("#fBench").value, bmk: $("#fBmk").value, per: cPer.value, years: $("#cYears").value, risk: $("#cRisk").checked }); }
+function saveFilters() { store.set("filters", { plan: $("#fPlan").value, ac: fAc.value, cat: fCat.value, date: $("#fDate").value, me: $("#fME").checked, riskP: $("#fRiskP").value, riskF: $("#fRiskF").value, bench: $("#fBench").value, bmk: $("#fBmk").value, per: cPer.value, years: $("#cYears").value, risk: $("#cRisk").checked,
+  cuOn: $("#cuOn").checked, cuFrom: $("#cuFrom").value, cuTo: $("#cuTo").value }); }
 function catOptions() {
   const acs = new Set(fAc ? fAc.value : S.sum.asset_classes), plan = $("#fPlan").value;
   return S.sum.categories.filter(c => acs.has(c.ac) && c.n[plan]).map(c => ({ value: c.id, label: `${c.name} (${c.n[plan]})`, group: c.ac }));
@@ -1788,6 +1813,17 @@ async function init() {
   $("#fDate").max = S.sum.as_of; $("#fDate").value = F.date && F.date <= S.sum.as_of ? F.date : S.sum.as_of;
   $("#fME").checked = !!F.me; if (F.riskP) $("#fRiskP").value = F.riskP; if (F.riskF) $("#fRiskF").value = F.riskF;
   if (F.years != null) $("#cYears").value = F.years; if (F.risk != null) $("#cRisk").checked = F.risk;
+  { const e = S.sum.as_of, fy = e.slice(5) >= "04-01" ? `${e.slice(0, 4)}-04-01` : `${+e.slice(0, 4) - 1}-04-01`;
+    $("#cuOn").checked = !!F.cuOn; $("#cuFrom").value = F.cuFrom || fy; $("#cuTo").value = F.cuTo || ""; $("#cuFrom").max = $("#cuTo").max = e; }
+  const cuShow = () => document.querySelectorAll(".cuf").forEach(l => l.style.opacity = $("#cuOn").checked ? 1 : 0.45);
+  cuShow();
+  $("#cuQuick").onchange = e => { const v = e.target.value, end = settings().end, y = +end.slice(0, 4), fyY = end.slice(5) >= "04-01" ? y : y - 1;
+    const R = { fy: [`${fyY}-04-01`, ""], lfy: [`${fyY - 1}-04-01`, `${fyY}-03-31`], cy: [`${y - 1}-12-31`, ""], lcy: [`${y - 2}-12-31`, `${y - 1}-12-31`],
+                covid: ["2020-02-20", "2020-03-23"], covr: ["2020-03-23", "2021-12-31"] }[v];
+    if (R) { $("#cuFrom").value = R[0]; $("#cuTo").value = R[1]; $("#cuOn").checked = true; cuShow(); onFilter(); }
+    e.target.value = ""; };
+  ["#cuFrom", "#cuTo"].forEach(id => $(id).onchange = () => { if (!$("#cuOn").checked) { $("#cuOn").checked = true; cuShow(); } onFilter(); });
+  $("#cuOn").addEventListener("change", cuShow);
   const onFilter = () => { saveFilters(); rerender(); };
   fAc = MultiSelect($("#fAc"), { options: S.sum.asset_classes.map(a => ({ value: a, label: a })), selected: F.ac || [S.sum.asset_classes.includes("Equity") ? "Equity" : S.sum.asset_classes[0]], allText: "All asset classes",
     onChange: () => { fCat.setOptions(catOptions()); fillAmc(); onFilter(); } });
@@ -1798,6 +1834,7 @@ async function init() {
   fillBmk(); fillBench(); fillAmc();
   $("#fPlan").onchange = () => { fCat.setOptions(catOptions()); fillBench(); fillAmc(); S.picked.clear(); onFilter(); };
   ["#fDate", "#fME", "#fRiskP", "#fRiskF", "#fBench", "#fBmk", "#cYears", "#cRisk"].forEach(id => $(id).onchange = onFilter);
+  $("#cuOn").addEventListener("change", onFilter);
   iGrp = MultiSelect($("#iGrp"), { options: IDX_GROUPS.filter(g => (S.sum.benchmarks || []).some(b => (b.group || "Broad market") === g)).map(g => ({ value: g, label: g })),
     selected: store.get("iGrp", ["Broad market"]), allText: "All groups", onChange: v => { store.set("iGrp", v); renderIndices(); } });
   let itmr; $("#iSearch").oninput = () => { clearTimeout(itmr); itmr = setTimeout(renderIndices, 200); };
