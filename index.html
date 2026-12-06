@@ -219,7 +219,9 @@ a.fl { color:var(--ink); text-decoration:none; } a.fl:hover { text-decoration:un
   <section class="view" id="v-val">
     <div class="controls">
       <label>Measure <select id="vMetric"><option value="pe">P/E (price to earnings)</option><option value="pb">P/B (price to book)</option><option value="dy">Dividend yield %</option></select></label>
-      <label>Compare with <select id="vWin"><option value="5Y">Last 5 years</option><option value="10Y" selected>Last 10 years</option><option value="C21">Since Apr 2021 (consolidated earnings)</option><option value="ALL">Full history</option></select></label>
+      <label>Compare with <select id="vWin"><option value="5Y">Last 5 years</option><option value="10Y" selected>Last 10 years</option><option value="C21">Since Apr 2021 (consolidated earnings)</option><option value="ALL">Full history</option><option value="CUS">Custom period</option></select></label>
+      <label class="vcu">From <input type="date" id="vFrom"></label>
+      <label class="vcu">To <input type="date" id="vTo" title="Leave empty to use the latest date"></label>
       <label>Index group <select id="vGrp"><option value="">All groups</option><option>Broad market</option><option>Sector</option><option>Thematic</option><option>Strategy</option></select></label>
       <span style="flex:1"></span>
       <div class="searchbox" style="align-self:end"><input type="search" id="vSearch" placeholder="Search index…" aria-label="Search index"></div>
@@ -1586,22 +1588,35 @@ const VM = { pe: "P/E", pb: "P/B", dy: "Dividend yield" };
 const VW = { "5Y": "last 5 years", "10Y": "last 10 years", C21: "since Apr 2021", ALL: "full history" };
 const VALF = new Map();
 const loadValFile = e => { if (!VALF.has(e.id)) VALF.set(e.id, loadJSON("data/" + e.file).catch(() => null)); return VALF.get(e.id); };
-function valStatsJS(dates, vals, end, win) {            // same rules as val_stats() in mf_update.py
+function valStatsJS(dates, vals, end, win, cus) {       // same rules as val_stats() in mf_update.py; win "CUS" = history between cus.from and cus.to
   const d = [], v = []; dates.forEach((x, i) => { if (x <= end && vals[i] != null) { d.push(x); v.push(vals[i]); } });
   if (!d.length) return null;
   const cur = v[v.length - 1], last = d[d.length - 1];
-  const start = win === "5Y" ? shift(last, { years: -5 }) : win === "10Y" ? shift(last, { years: -10 }) : win === "C21" ? "2021-03-31" : d[0];
-  const h = v.filter((x, i) => d[i] >= start); if (h.length < 20) return null;
+  const start = win === "5Y" ? shift(last, { years: -5 }) : win === "10Y" ? shift(last, { years: -10 }) : win === "C21" ? "2021-03-31" : win === "CUS" ? cus.from : d[0];
+  const stop = win === "CUS" ? (cus.to || last) : last;
+  const h = v.filter((x, i) => d[i] >= start && d[i] <= stop); if (h.length < 20) return null;
   const m = mean(h), sd = Math.sqrt(h.reduce((a, x) => a + (x - m) ** 2, 0) / (h.length - 1)), srt = h.slice().sort((a, b) => a - b);
-  return { avg: m, med: quantile(srt, 0.5), sd, min: srt[0], max: srt[srt.length - 1], pct: h.filter(x => x < cur).length / h.length * 100, z: sd > 0 ? (cur - m) / sd : null, from: d.find(x => x >= start), n: h.length, cur, last };
+  const to = d.filter(x => x <= stop).pop();
+  return { avg: m, med: quantile(srt, 0.5), sd, min: srt[0], max: srt[srt.length - 1], pct: h.filter(x => x < cur).length / h.length * 100, z: sd > 0 ? (cur - m) / sd : null, from: d.find(x => x >= start), to, n: h.length, cur, last };
 }
 async function renderVal() {
   const el = $("#valBody"), v = await loadVal();
   if (!v || !v.indices?.length) { el.innerHTML = `<div class="card empty">No valuation data yet. Run the update once with the new mf_update.py (first download of P/E, P/B and dividend yield takes 10–20 minutes).</div>`; return; }
   const m = $("#vMetric").value, w = $("#vWin").value, g = $("#vGrp").value, q = $("#vSearch").value.trim().toLowerCase();
-  store.set("val", { m, w, g });
+  const cus = { from: $("#vFrom").value, to: $("#vTo").value || "" };
+  document.querySelectorAll(".vcu").forEach(l => l.style.display = w === "CUS" ? "" : "none");
+  store.set("val", { m, w, g, from: cus.from, to: cus.to });
+  if (w === "CUS" && (!cus.from || (cus.to && cus.to <= cus.from))) { el.innerHTML = `<div class="card empty">Pick a From date${cus.to ? " before the To date" : ""}.</div>`; return; }
+  const VWX = { ...VW, CUS: `${fmtD(cus.from)} – ${cus.to ? fmtD(cus.to) : "latest"}` };
   const sort = S.vsort || (S.vsort = store.get("vsort", { key: "", dir: -1 }));
-  const rows = v.indices.filter(e => (!g || e.group === g) && (!q || e.label.toLowerCase().includes(q)) && e[m] != null).map(e => ({ e, st: e.stats?.[m]?.[w] || null }));
+  let rows = v.indices.filter(e => (!g || e.group === g) && (!q || e.label.toLowerCase().includes(q)) && e[m] != null).map(e => ({ e, st: e.stats?.[m]?.[w] || null }));
+  if (w === "CUS") {             // custom window: computed here from each index's daily file (loaded once, then cached)
+    const tok = (renderVal.tok = (renderVal.tok || 0) + 1), need = rows.filter(r => !VALF.has(r.e.id)).length;
+    if (need > 10) busy(true, `Loading valuation history for ${need} indices…`);
+    try { for (let i = 0; i < rows.length; i += 12) await Promise.all(rows.slice(i, i + 12).map(async r => { const j = await loadValFile(r.e); r.st = j ? valStatsJS(j.dates, j[m], v.as_of, "CUS", cus) : null; })); }
+    finally { if (need > 10) busy(false); }
+    if (tok !== renderVal.tok) return;
+  }
   const val = (r, k) => k === "cur" ? r.e[m] : k === "vs" ? (r.st ? r.e[m] / r.st.avg - 1 : null) : k === "pe" || k === "pb" || k === "dy" ? r.e[k] : r.st?.[k];
   if (sort.key) rows.sort((a, b) => { if (sort.key === "name") return sort.dir * a.e.label.localeCompare(b.e.label); const x = val(a, sort.key), y = val(b, sort.key); if (x == null) return 1; if (y == null) return -1; return sort.dir * (x - y); });
   let sel = store.get("vSel", "NIFTY 50"); if (!v.indices.some(e => e.id === sel && e[m] != null)) sel = (rows[0] || {}).e?.id;
@@ -1614,25 +1629,25 @@ async function renderVal() {
     h += `<tr class="fund" data-id="${esc(e.id)}" style="cursor:pointer${e.id === sel ? ";outline:2px solid var(--accent);outline-offset:-2px" : ""}"><td class="l name">${esc(e.label)}</td><td class="l" style="color:var(--ink-2)">${esc(e.group)}</td><td>${fmtD(e[m + "_date"])}</td>
       <td class="gl" style="${m === "pe" ? "font-weight:650" : ""}">${n(e.pe)}</td><td style="${m === "pb" ? "font-weight:650" : ""}">${n(e.pb)}</td><td style="${m === "dy" ? "font-weight:650" : ""}">${n(e.dy)}</td>
       <td class="gl">${n(st?.avg)}</td><td>${n(st?.med)}</td><td>${n(st?.min)}</td><td>${n(st?.max)}</td><td>${st ? fmtS(e[m] / st.avg - 1, 1) : "–"}</td><td>${st?.z == null ? "–" : (st.z >= 0 ? "+" : "") + st.z.toFixed(2)}</td>
-      <td style="background:${bg};color:${fg}" title="${st ? `${VM[m]} was lower than today on ${st.pct.toFixed(1)}% of ${st.n.toLocaleString("en-IN")} days since ${fmtD(st.from)}` : "not enough history"}">${st ? st.pct.toFixed(0) + "%" : "–"}</td></tr>`;
+      <td style="background:${bg};color:${fg}" title="${st ? `${VM[m]} was lower than today on ${st.pct.toFixed(1)}% of ${st.n.toLocaleString("en-IN")} days from ${fmtD(st.from)} to ${fmtD(st.to || st.last)}` : "not enough history"}">${st ? st.pct.toFixed(0) + "%" : "–"}</td></tr>`;
   }
   el.innerHTML = `<div class="card" id="vChartCard"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end"><div><h2 id="vcTitle"></h2><p class="sub" style="margin:0" id="vcSub"></p></div>
       <div class="seg" id="vcStats"></div></div><div id="vChart"></div></div>
-    <div class="card"><h2>${VM[m]} of NSE indices vs their own history (${VW[w]})</h2>
-      <p class="sub">Percentile = share of days in the ${VW[w]} when ${VM[m]} was lower than now. Shading: <span style="color:var(--neg)">red</span> = ${hiBad ? "higher" : "lower"} than usual (more expensive than its own history), <span style="color:var(--pos)">blue</span> = ${hiBad ? "lower" : "higher"} than usual (cheaper). Click a row to chart it. NSE does not publish a P/E when an index's total earnings are negative. Not investment advice.</p>
+    <div class="card"><h2>${VM[m]} of NSE indices vs their own history (${VWX[w]})</h2>
+      <p class="sub">Percentile = share of days in the ${VWX[w]} when ${VM[m]} was lower than now. Shading: <span style="color:var(--neg)">red</span> = ${hiBad ? "higher" : "lower"} than usual (more expensive than its own history), <span style="color:var(--pos)">blue</span> = ${hiBad ? "lower" : "higher"} than usual (cheaper). Click a row to chart it. NSE does not publish a P/E when an index's total earnings are negative. Not investment advice.</p>
       <div class="tablewrap" id="vTable">${rows.length ? h + "</tbody></table>" : `<div class="empty">No index matches.</div>`}</div></div>`;
   $("#vTable").onclick = e => { const t = e.target.closest("th.s"); if (t) { const k = t.dataset.k; S.vsort = { key: k, dir: S.vsort.key === k ? -S.vsort.dir : (k === "name" ? 1 : -1) }; store.set("vsort", S.vsort); renderVal(); return; }
     const tr = e.target.closest("tr[data-id]"); if (tr) { store.set("vSel", tr.dataset.id); renderVal(); } };
   const ent = v.indices.find(e => e.id === sel); if (!ent) { $("#vChartCard").innerHTML = `<div class="empty">Pick an index in the table.</div>`; return; }
   const j = await loadValFile(ent); if (!j) { $("#vChart").innerHTML = `<div class="empty">Could not load ${esc(ent.file)}.</div>`; return; }
-  const st = valStatsJS(j.dates, j[m], v.as_of, w);
+  const st = valStatsJS(j.dates, j[m], v.as_of, w, cus);
   $("#vcTitle").textContent = `${ent.label} · ${VM[m]}${m === "dy" ? " %" : ""} history`;
   if (!st) { $("#vcSub").textContent = "Not enough history for this window."; Plotly.purge("vChart"); $("#vcStats").innerHTML = ""; return; }
-  $("#vcSub").textContent = `Now ${st.cur.toFixed(2)} on ${fmtD(st.last)} · ${VW[w]} average ${st.avg.toFixed(2)} (band = ±1 standard deviation, ${(st.avg - st.sd).toFixed(2)} to ${(st.avg + st.sd).toFixed(2)}) · higher than ${st.pct.toFixed(0)}% of days since ${fmtD(st.from)}`;
+  $("#vcSub").textContent = `Now ${st.cur.toFixed(2)} on ${fmtD(st.last)} · ${VWX[w]} average ${st.avg.toFixed(2)} (band = ±1 standard deviation, ${(st.avg - st.sd).toFixed(2)} to ${(st.avg + st.sd).toFixed(2)}) · higher than ${st.pct.toFixed(0)}% of days ${w === "CUS" ? `from ${fmtD(st.from)} to ${fmtD(st.to)}` : `since ${fmtD(st.from)}`}`;
   $("#vcStats").innerHTML = [["Now", st.cur.toFixed(2)], ["Average", st.avg.toFixed(2)], ["Median", st.med.toFixed(2)], ["Low", st.min.toFixed(2)], ["High", st.max.toFixed(2)]]
     .map(([k, x]) => `<span class="chip" style="padding:4px 10px">${k} <b>${x}</b></span>`).join("");
   const X = [], Y = []; j.dates.forEach((d, i) => { if (d >= st.from && d <= v.as_of && j[m][i] != null) { X.push(d); Y.push(j[m][i]); } });
-  const [dx, dy] = downsample(X, Y, 1500), x0 = dx[0], x1 = dx[dx.length - 1];
+  const [dx, dy] = downsample(X, Y, 1500), x0 = dx[0], x1 = w === "CUS" ? st.to : dx[dx.length - 1];
   const band = (y, dash, w0 = 1) => ({ type: "line", x0, x1, y0: y, y1: y, line: { color: css("--ink-2"), width: w0, dash } });
   const shapes = [{ type: "rect", x0, x1, y0: st.avg - st.sd, y1: st.avg + st.sd, fillcolor: css("--s1"), opacity: 0.08, line: { width: 0 } }, band(st.avg, "solid", 1.5), band(st.avg - st.sd, "dot"), band(st.avg + st.sd, "dot")];
   const ann = [{ x: x1, y: st.avg, xanchor: "left", text: " avg", showarrow: false, font: { size: 10, color: css("--ink-2") } }];
@@ -1871,7 +1886,8 @@ async function init() {
   let rtmr; $("#rSearch").oninput = () => { clearTimeout(rtmr); rtmr = setTimeout(renderRolling, 200); };
   $("#rCsv").onclick = () => tableToCsv($("#rTable"), `rolling_returns_${settings().end}.csv`);
   const VS = store.get("val", {}); if (VS.m) $("#vMetric").value = VS.m; if (VS.w) $("#vWin").value = VS.w; if (VS.g != null) $("#vGrp").value = VS.g;
-  ["#vMetric", "#vWin", "#vGrp"].forEach(id => $(id).onchange = renderVal);
+  $("#vFrom").value = VS.from || "2021-04-01"; $("#vTo").value = VS.to || ""; $("#vFrom").max = $("#vTo").max = S.sum.as_of;
+  ["#vMetric", "#vWin", "#vGrp", "#vFrom", "#vTo"].forEach(id => $(id).onchange = renderVal);
   let vtmr; $("#vSearch").oninput = () => { clearTimeout(vtmr); vtmr = setTimeout(renderVal, 200); };
   // fund
   makePicker($("#fundPicker"), c => { S.fund = c; renderFund(); });
