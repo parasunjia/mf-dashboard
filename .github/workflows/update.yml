@@ -9,7 +9,7 @@ on:
   workflow_dispatch:        # adds a "Run workflow" button in the Actions tab
   push:                     # republish automatically when you upload a new index.html / mf_update.py
     branches: [main]
-    paths: ["index.html", "mf_update.py", "requirements.txt", ".github/workflows/update.yml"]
+    paths: ["index.html", "mf_update.py", "requirements.txt", ".github/workflows/update.yml", "manifest.json", "sw.js", "icon-192.png", "icon-512.png"]
 
 permissions:
   contents: read
