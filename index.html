@@ -1906,5 +1906,74 @@ async function init() {
 }
 init();
 </script>
+<script>
+/* ===== Download CSV on every table (added) ===== */
+(function () {
+  // these tables already have their own Download CSV button
+  const SKIP = new Set(["catTable", "rTable", "amcTable", "idxTable", "perTable", "iperTable"]);
+  const st = document.createElement("style");
+  st.textContent = ".csv-bar{text-align:right;margin:0 0 4px}";
+  document.head.appendChild(st);
+
+  function cellText(c) {
+    const k = c.cloneNode(true);
+    k.querySelectorAll("button,input,select,script,style").forEach(x => x.remove());
+    k.querySelectorAll("br").forEach(b => b.replaceWith(" "));
+    let t = k.textContent.replace(/\s+/g, " ").trim();
+    if (!t && c.tagName === "TH" && c.getAttribute("title")) t = c.getAttribute("title");
+    t = t.replace(/−/g, "-")                     // proper minus -> hyphen so Excel reads numbers
+         .replace(/▼\s*(?=\d)/g, "-")           // "▼ 0.5%" -> "-0.5%"
+         .replace(/▲\s*(?=\d)/g, "")            // "▲ 0.5%" -> "0.5%"
+         .replace(/(\S)\((\d+)\)$/, "$1 ($2)");      // "12.5%(3)" -> "12.5% (3)"
+    return t;
+  }
+
+  function toCSV(table) {
+    const head = table.tHead ? [...table.tHead.rows] : [];
+    const use = [...table.rows].filter(tr => !head.length || !head.includes(tr) || tr === head[head.length - 1]);
+    const rows = use.map(tr => {
+      const r = [];
+      [...tr.cells].forEach(c => { r.push(cellText(c)); for (let i = 1; i < (c.colSpan || 1); i++) r.push(""); });
+      return r;
+    });
+    const w = Math.max(0, ...rows.map(r => r.length)), keep = [];
+    for (let j = 0; j < w; j++) if (rows.some(r => (r[j] || "") !== "")) keep.push(j);   // drop columns that are empty everywhere
+    return rows.map(r => keep.map(j => '"' + (r[j] || "").replace(/"/g, '""') + '"').join(",")).join("\r\n");
+  }
+
+  function nameFor(host) {
+    const box = host.closest(".card") || host.closest("section.view");
+    const h = box && box.querySelector("h2");
+    const n = ((h ? h.textContent : "") || host.id || "table").trim().replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60) || "table";
+    return n + "_" + new Date().toISOString().slice(0, 10) + ".csv";
+  }
+
+  function download(name, csv) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8;" }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function addButtons() {
+    document.querySelectorAll("table").forEach(t => {
+      const host = t.closest(".tablewrap") || t;
+      if (SKIP.has(host.id) || t.rows.length < 2) return;
+      const prev = host.previousElementSibling;
+      if (prev && prev.classList.contains("csv-bar")) return;      // already has a button (tables are re-drawn inside the same wrapper)
+      const bar = document.createElement("div"); bar.className = "csv-bar";
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "btn small"; b.textContent = "⬇ Download CSV";
+      b.onclick = () => { const tb = host.tagName === "TABLE" ? host : host.querySelector("table"); if (tb) download(nameFor(host), toCSV(tb)); };
+      bar.appendChild(b); host.parentNode.insertBefore(bar, host);
+    });
+  }
+
+  let timer;
+  new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(addButtons, 300); }).observe(document.body, { childList: true, subtree: true });
+  addButtons();
+})();
+</script>
 </body>
 </html>
