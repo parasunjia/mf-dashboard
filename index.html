@@ -874,9 +874,8 @@ async function renderCompare() {
   body.innerHTML = `
     ${adjusted ? `<p class="note" style="margin-top:-6px">Start date moved to <b>${fmtD(from)}</b> so every fund covers the same period (youngest fund: ${esc(youngest.f.n)}, first NAV ${fmtD(commonStart)}).</p>` : ""}
     <div class="card"><h2>Growth of ₹100</h2><p class="sub">${fmtD(from)} to ${fmtD(to)}</p><div id="cmpGrowth"></div></div>
-    <div class="card"><h2>Returns and risk</h2><p class="sub">Selected period ${fmtD(from)} → ${fmtD(to)}: ${isCagr ? "CAGR (365-day years)" : "absolute"}; Std dev (annualised, ${s.riskF === "M" ? "monthly" : "daily"} returns) and Max drawdown over the same period. Trailing columns: as on ${fmtD(s.end)}${s.me ? " (month-end)" : ""} with (rank) in category.</p><div class="tablewrap" id="cmpTable"></div></div>
+    <div class="card"><h2>Returns and risk</h2><p class="sub">Selected period ${fmtD(from)} → ${fmtD(to)}: ${isCagr ? "CAGR (365-day years)" : "absolute"}; Std dev (annualised, ${s.riskF === "M" ? "monthly" : "daily"} returns) and Max drawdown over the same period. Trailing columns: as on ${fmtD(s.end)}${s.me ? " (month-end)" : ""} (up to 1Y absolute, longer CAGR), followed by YTD and calendar years; (rank) in category, best fund in each calendar year underlined.</p><div class="tablewrap" id="cmpTable"></div></div>
     <div class="card"><h2>Correlation of returns</h2><p class="sub">How closely the funds move together over the selected period</p><div class="tablewrap" id="cmpCorr" style="max-height:none"></div></div>
-    <div class="card"><h2>Calendar-year returns</h2><p class="sub">Best fund each year underlined.</p><div class="tablewrap" id="cmpCal"></div></div>
     <div class="card">
       <div style="display:flex;gap:14px;align-items:end;flex-wrap:wrap;justify-content:space-between">
         <div><h2>Rolling returns</h2><p class="sub" style="margin:0" id="rollSub"></p></div>
@@ -894,29 +893,29 @@ async function renderCompare() {
   benchSer.forEach((b, k) => { if (b.d[0] > from) return; const [x, y] = rebased(b, from, to); traces.push({ x, y, type: "scatter", mode: "lines", name: b.label, line: { color: css("--ink-2"), width: 1.5, dash: ["dash", "dot", "dashdot", "longdash"][k % 4] }, hovertemplate: "%{y:.1f}" }); });
   plot("cmpGrowth", traces, { height: 420, yaxis: { title: { text: "Value of ₹100" } }, legend: { y: 1.15 } });
 
-  const P = ["1M", "3M", "6M", "1Y", "3Y", "5Y", "10Y"];
+  const P = ["1W", "1M", "3M", "6M", "1Y", "2Y", "3Y", "5Y", "10Y"];
   const per = items.map(i => pointReturn(i.ser, from, to, false));
   const risk = items.map(i => riskMetrics(i.ser, null, riskStart, to, s.riskF, false) || {});
   const bestPer = Math.max(...per.filter(x => x != null));
-  let t = `<table><thead><tr><th class="l">Fund</th><th class="l">Category</th><th>First NAV</th><th class="gl">Selected period</th><th>Std dev</th><th>Max DD</th>${P.map((p, k) => `<th class="${k === 0 ? "gl" : ""}">${p}</th>`).join("")}</tr></thead><tbody>`;
-  items.forEach((i, k) => {
-    const m = i.calc?.rows.get(i.c) || (i.f.isIdx ? { tr: i.idxTr } : null);
-    t += `<tr class="fund"><td class="l"><span class="sw" style="background:${col[i.s]}"></span> ${i.f.isIdx ? `<span title="${esc(i.f.fn)}">${esc(i.f.n)}</span>` : `<a href="#" class="fl" data-fund="${i.c}" title="${esc(i.f.fn)}">${esc(i.f.n + planTag(i.f))}</a>`}</td><td class="l">${i.f.isIdx ? `NSE index · ${esc(i.f.group)}` : esc(S.cats.get(i.f.cat).name)}</td><td>${fmtD(i.ser.d[0])}</td>
-      <td class="gl ${per[k] === bestPer ? "best" : ""}">${fmtP(per[k])}</td><td>${fmtP(risk[k].sd)}</td><td>${fmtP(risk[k].mdd)}</td>
-      ${P.map((p, j) => { const rk = i.calc?.ranks["tr:" + p]?.get(i.c); return `<td class="${j === 0 ? "gl " : ""}${rk ? "q" + rk.q : ""}">${fmtP(m?.tr[p])}${rk ? `<span class="rk">(${rk.r})</span>` : ""}</td>`; }).join("")}</tr>`;
-  });
-  benchSer.forEach(b => { const r = b.d[0] <= from ? riskMetrics(b, null, from, to, s.riskF, false) || {} : {};
-    t += `<tr class="agg bench"><td class="l name">${esc(b.label)}</td><td class="l">benchmark</td><td>${fmtD(b.d[0])}</td><td class="gl">${fmtP(pointReturn(b, from, to, false))}</td><td>${fmtP(r.sd)}</td><td>${fmtP(r.mdd)}</td>${P.map((p, j) => `<td class="${j === 0 ? "gl" : ""}">${fmtP(trailing(b, p, s.end, s.me))}</td>`).join("")}</tr>`; });
-  $("#cmpTable").innerHTML = t + "</tbody></table>";
-
-  const cal = items.map(i => calendarYears(i.ser, asOf));
-  const years = [...new Set(cal.flatMap(c => Object.keys(c).map(Number)))].sort((a, b) => b - a).slice(0, 10);
-  const ytd = items.map(i => trailing(i.ser, "YTD", asOf, false));
+  // calendar years: full years before the as-on year, plus YTD (same as-on date as the trailing columns)
+  const cal = items.map(i => calendarYears(i.ser, s.end)), ytd = items.map(i => trailing(i.ser, "YTD", s.end, s.me));
+  const benchCal = benchSer.map(b => calendarYears(b, s.end));
+  const years = [...new Set([...cal, ...benchCal].flatMap(c => Object.keys(c).map(Number)))].sort((a, b) => b - a).slice(0, 10);
   const bestY = {}; years.forEach(y => bestY[y] = Math.max(...cal.map(x => x[y] ?? -Infinity)));
   const bestYtd = Math.max(...ytd.map(x => x ?? -Infinity));
-  let c = `<table><thead><tr><th class="l">Fund</th><th>YTD</th>${years.map(y => `<th>${y}</th>`).join("")}</tr></thead><tbody>`;
-  items.forEach((i, k) => c += `<tr class="fund"><td class="l"><span class="sw" style="background:${col[i.s]}"></span> ${esc(i.f.n + planTag(i.f))}</td><td class="${ytd[k] === bestYtd ? "best" : ""}">${fmtP(ytd[k])}</td>${years.map(y => `<td class="${cal[k][y] != null && cal[k][y] === bestY[y] ? "best" : ""}">${fmtP(cal[k][y])}</td>`).join("")}</tr>`);
-  $("#cmpCal").innerHTML = c + "</tbody></table>";
+  let t = `<table><thead><tr><th class="l">Fund</th><th class="l">Category</th><th>First NAV</th><th class="gl">Selected period</th><th>Std dev</th><th>Max DD</th>${P.map((p, k) => `<th class="${k === 0 ? "gl" : ""}">${p}</th>`).join("")}<th class="gl">YTD</th>${years.map(y => `<th>${y}</th>`).join("")}</tr></thead><tbody>`;
+  items.forEach((i, k) => {
+    const m = i.calc?.rows.get(i.c) || (i.f.isIdx ? { tr: i.idxTr } : null);
+    const rkY = i.calc?.ranks["tr:YTD"]?.get(i.c);
+    t += `<tr class="fund"><td class="l"><span class="sw" style="background:${col[i.s]}"></span> ${i.f.isIdx ? `<span title="${esc(i.f.fn)}">${esc(i.f.n)}</span>` : `<a href="#" class="fl" data-fund="${i.c}" title="${esc(i.f.fn)}">${esc(i.f.n + planTag(i.f))}</a>`}</td><td class="l">${i.f.isIdx ? `NSE index · ${esc(i.f.group)}` : esc(S.cats.get(i.f.cat).name)}</td><td>${fmtD(i.ser.d[0])}</td>
+      <td class="gl ${per[k] === bestPer ? "best" : ""}">${fmtP(per[k])}</td><td>${fmtP(risk[k].sd)}</td><td>${fmtP(risk[k].mdd)}</td>
+      ${P.map((p, j) => { const rk = i.calc?.ranks["tr:" + p]?.get(i.c); return `<td class="${j === 0 ? "gl " : ""}${rk ? "q" + rk.q : ""}">${fmtP(m?.tr[p])}${rk ? `<span class="rk">(${rk.r})</span>` : ""}</td>`; }).join("")}
+      <td class="gl ${rkY ? "q" + rkY.q : ""}"><span class="${ytd[k] != null && ytd[k] === bestYtd ? "best" : ""}">${fmtP(ytd[k])}</span>${rkY ? `<span class="rk">(${rkY.r})</span>` : ""}</td>
+      ${years.map(y => { const rk = i.calc?.ranks["cy:" + y]?.get(i.c); return `<td class="${rk ? "q" + rk.q : ""}"><span class="${cal[k][y] != null && cal[k][y] === bestY[y] ? "best" : ""}">${fmtP(cal[k][y])}</span>${rk ? `<span class="rk">(${rk.r})</span>` : ""}</td>`; }).join("")}</tr>`;
+  });
+  benchSer.forEach((b, bi) => { const r = b.d[0] <= from ? riskMetrics(b, null, from, to, s.riskF, false) || {} : {};
+    t += `<tr class="agg bench"><td class="l name">${esc(b.label)}</td><td class="l">benchmark</td><td>${fmtD(b.d[0])}</td><td class="gl">${fmtP(pointReturn(b, from, to, false))}</td><td>${fmtP(r.sd)}</td><td>${fmtP(r.mdd)}</td>${P.map((p, j) => `<td class="${j === 0 ? "gl" : ""}">${fmtP(trailing(b, p, s.end, s.me))}</td>`).join("")}<td class="gl">${fmtP(trailing(b, "YTD", s.end, s.me))}</td>${years.map(y => `<td>${fmtP(benchCal[bi][y])}</td>`).join("")}</tr>`; });
+  $("#cmpTable").innerHTML = t + "</tbody></table>";
   renderCorr(items, from, to, s);
 
   const drawRoll = () => {
