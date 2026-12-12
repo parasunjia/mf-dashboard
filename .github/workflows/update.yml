@@ -62,6 +62,7 @@ jobs:
         run: |
           mkdir -p _site/data
           cp index.html _site/
+          cp manifest.json sw.js icon-192.png icon-512.png _site/
           cp data/summary.json data/Fund_Returns.csv _site/data/
           cp -r data/nav _site/data/
           # NSE index data (benchmarks + Indices tab)
