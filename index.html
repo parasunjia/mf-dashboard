@@ -1297,12 +1297,12 @@ function renderQuart(calcs, s) {
   const sorted = calcs.slice().sort((a, b) => (a.ac + a.name).localeCompare(b.ac + b.name));
   const isTr = k => /^tr:\d/.test(k);
   const lab = key => key.startsWith("cy:") ? key.slice(3) : key === "tr:YTD" ? `YTD ${Y}` : key.slice(3);
-  const trail = ["tr:1Y", "tr:2Y", "tr:3Y", "tr:5Y", "tr:10Y"];
+  const trail = ["tr:1M", "tr:3M", "tr:6M", "tr:1Y", "tr:2Y", "tr:3Y", "tr:5Y", "tr:10Y"];
   const calY = n => ["tr:YTD", ...Array.from({ length: n }, (_, i) => "cy:" + (Y - 1 - i))];
-  const psets = { trail: ["Trailing 1Y to 10Y", trail], cy5: ["Calendar years (last 5)", calY(5)], cy10: ["Calendar years (last 10)", calY(10)], both: ["Trailing + last 5 calendar years", trail.concat(calY(5))] };
+  const psets = { trail: ["Trailing 1M to 10Y", trail], cy5: ["Calendar years (last 5)", calY(5)], cy10: ["Calendar years (last 10)", calY(10)], both: ["Trailing + last 5 calendar years", trail.concat(calY(5))] };
   if (!psets[st.pset]) st.pset = "both";
   const keys = psets[st.pset][1];
-  const onePer = ["tr:1M", "tr:3M", "tr:6M", "tr:YTD", ...trail, ...Array.from({ length: 10 }, (_, i) => "cy:" + (Y - 1 - i))];
+  const onePer = ["tr:1M", "tr:3M", "tr:6M", "tr:YTD", ...trail.slice(3), ...Array.from({ length: 10 }, (_, i) => "cy:" + (Y - 1 - i))];
   if (!onePer.includes(st.per)) st.per = "tr:3Y";
   const perLab = key => key.startsWith("cy:") ? "Calendar " + key.slice(3) : lab(key);
   if (!["one", "all", "cat"].includes(st.view)) st.view = "one";
