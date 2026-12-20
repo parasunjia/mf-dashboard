@@ -1240,11 +1240,13 @@ async function renderLeague() {
         <label style="font-size:12px;color:var(--ink-2)">Period <select id="dispP">${["1Y", "3Y", "5Y", "10Y", ...Array.from({ length: 5 }, (_, i) => String(Y - 1 - i))].map(p => `<option value="${p}" ${p === dper ? "selected" : ""}>${/^\d{4}$/.test(p) ? "Calendar " + p : p}</option>`).join("")}</select></label>
       </div>
       <div id="dispChart"></div><div class="tablewrap" id="dispTable" style="margin-top:10px"></div>
-    </div>`;
+    </div>
+    <div class="card" id="quartCard"><div id="quartBody"></div></div>`;
   $("#lgStat").onchange = e => { store.set("lgStat", e.target.value); renderLeague(); };
   $("#lgView").onchange = e => { store.set("lgView", e.target.value); renderLeague(); };
   $("#lgYears").onchange = e => { store.set("lgYears", e.target.value); renderLeague(); };
   $("#dispP").onchange = e => { store.set("dispP", e.target.value); renderLeague(); };
+  renderQuart(calcs, s);
   // league table
   const val = (c, key) => c.stats[key]?.[stat];
   if (view === "table") {
@@ -1284,6 +1286,108 @@ async function renderLeague() {
     { height: Math.max(260, rev.length * 26 + 70), hovermode: "closest", margin: { l: 220, r: 20, t: 10, b: 40 }, showlegend: false, xaxis: { ticksuffix: "%", zeroline: true }, yaxis: { automargin: true, gridcolor: "rgba(0,0,0,0)", tickfont: { size: 11, color: css("--ink-2") } } });
   $("#dispTable").innerHTML = `<table><thead><tr><th class="l">Category</th><th>Funds</th><th>Worst</th><th>25th pct</th><th>Median</th><th>75th pct</th><th>Best</th><th>Best − worst</th><th>75th − 25th</th></tr></thead><tbody>` +
     disp.map(d => `<tr class="fund"><td class="l">${esc(d.k.name)}</td><td>${d.n}</td><td>${fmtP(d.min)}</td><td>${fmtP(d.p25)}</td><td>${fmtP(d.med)}</td><td>${fmtP(d.p75)}</td><td>${fmtP(d.max)}</td><td><b>${fmtP(d.max - d.min)}</b></td><td>${fmtP(d.p75 - d.p25)}</td></tr>`).join("") + `</tbody></table>`;
+}
+
+/* ---------- Category league: quartile performance card (Q1 = top 25% of funds, Q4 = bottom 25%) ---------- */
+function renderQuart(calcs, s) {
+  const host = $("#quartBody"); if (!host) return;
+  const Y = +s.end.slice(0, 4), plan = s.plan === "D" ? "Direct" : "Regular";
+  const st = { view: store.get("qView", "one"), stat: store.get("qStat", "avg"), per: store.get("qPer", "tr:3Y"), show: store.get("qShow", "spread"), cat: String(store.get("qCat", "")), pset: store.get("qPset", "both"), minF: +store.get("qMin", 8) };
+  const QC = ["#2a78d6", "#8fbaf0", "#f0a98f", "#c43c3c"], QN = ["Q1 (top)", "Q2", "Q3", "Q4 (bottom)"];
+  const sorted = calcs.slice().sort((a, b) => (a.ac + a.name).localeCompare(b.ac + b.name));
+  const isTr = k => /^tr:\d/.test(k);
+  const lab = key => key.startsWith("cy:") ? key.slice(3) : key === "tr:YTD" ? `YTD ${Y}` : key.slice(3);
+  const trail = ["tr:1Y", "tr:2Y", "tr:3Y", "tr:5Y", "tr:10Y"];
+  const calY = n => ["tr:YTD", ...Array.from({ length: n }, (_, i) => "cy:" + (Y - 1 - i))];
+  const psets = { trail: ["Trailing 1Y to 10Y", trail], cy5: ["Calendar years (last 5)", calY(5)], cy10: ["Calendar years (last 10)", calY(10)], both: ["Trailing + last 5 calendar years", trail.concat(calY(5))] };
+  if (!psets[st.pset]) st.pset = "both";
+  const keys = psets[st.pset][1];
+  const onePer = ["tr:1M", "tr:3M", "tr:6M", "tr:YTD", ...trail, ...Array.from({ length: 10 }, (_, i) => "cy:" + (Y - 1 - i))];
+  if (!onePer.includes(st.per)) st.per = "tr:3Y";
+  const perLab = key => key.startsWith("cy:") ? "Calendar " + key.slice(3) : lab(key);
+  if (!["one", "all", "cat"].includes(st.view)) st.view = "one";
+  if (!["all", "spread", "Q1", "Q2", "Q3", "Q4"].includes(st.show)) st.show = "spread";
+  if (!sorted.some(k => String(k.cat) === st.cat)) st.cat = sorted.length ? String(sorted[0].cat) : "";
+  const stName = st.stat === "avg" ? "average" : "median";
+
+  // quartile groups of one category for one metric -> [{v, n} x4] or null when too few funds
+  const QS = (k, key) => {
+    const vals = new Map(); k.rows.forEach((m, c) => vals.set(c, k.get(m, key)));
+    const rk = rankMap(vals); if (rk.size < st.minF) return null;
+    const g = [[], [], [], []]; rk.forEach((r, c) => g[r.q - 1].push(vals.get(c)));
+    return g.map(a => a.length ? { v: st.stat === "avg" ? mean(a) : median(a), n: a.length } : null);
+  };
+  const qv = (q, i) => q && q[i] ? q[i].v : null;
+  const spread = q => q && q[0] && q[3] ? q[0].v - q[3].v : null;
+  const nOf = q => q ? q.reduce((a, x) => a + (x ? x.n : 0), 0) : 0;
+  const rng = a => { const b = a.filter(v => v != null && isFinite(v)); return b.length ? [Math.min(...b), Math.max(...b)] : [0, 0]; };
+  const td = (v, [mn, mx], cls = "", pos = false) => {
+    if (v == null || !isFinite(v)) return `<td class="${cls}">–</td>`;
+    const t = pos ? (mx > mn ? (v - mn) / (mx - mn) : 0) : (mx > mn ? 2 * (v - mn) / (mx - mn) - 1 : 0), [bg, fg] = divColor(t * 0.85);
+    return `<td class="${cls}" style="background:${bg};color:${fg}">${fmtP(v)}</td>`;
+  };
+  const sel = (id, label, opts, cur) => `<label>${label} <select id="${id}">${opts.map(([v, l]) => `<option value="${esc(String(v))}" ${String(v) === String(cur) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
+  const catOpts = sorted.map(k => [k.cat, k.name]);
+  let ctrl = sel("qView", "View", [["one", "One period, all categories"], ["all", "All periods"], ["cat", "One category across periods"]], st.view)
+    + sel("qStat", "Value", [["avg", "Quartile average"], ["med", "Quartile median"]], st.stat);
+  if (st.view === "one") ctrl += sel("qPer", "Period", onePer.map(k => [k, perLab(k)]), st.per);
+  if (st.view === "all") ctrl += sel("qShow", "Show", [["all", "All quartiles"], ["spread", "Q1 − Q4 spread"], ["Q1", "Q1 only"], ["Q2", "Q2 only"], ["Q3", "Q3 only"], ["Q4", "Q4 only"]], st.show)
+    + sel("qPset", "Periods", Object.entries(psets).map(([k, v]) => [k, v[0]]), st.pset);
+  if (st.view === "cat") ctrl += sel("qCat", "Category", catOpts, st.cat) + sel("qPset", "Periods", Object.entries(psets).map(([k, v]) => [k, v[0]]), st.pset);
+  ctrl += sel("qMin", "Min funds", [4, 6, 8, 10, 15].map(n => [n, String(n)]), st.minF);
+  const sub = `Funds in each category are ranked by return and split into four equal groups (Q1 = top 25%, Q4 = bottom 25%); each cell is the <b>${stName}</b> return of the funds in that group. ${plan} plan, as on ${fmtD(s.end)}; periods over 1 year are CAGR. Categories with fewer than ${st.minF} funds are skipped.`;
+  const title = st.view === "one" ? `Quartile performance by category · ${perLab(st.per)}` : st.view === "all" ? "Quartile performance by category · all periods" : `Quartile performance across periods · ${esc((sorted.find(k => String(k.cat) === st.cat) || {}).name || "")}`;
+  host.innerHTML = `<style>.qghost{color:transparent}tr.qcat td{border-top:1px solid var(--border)}</style>
+    <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:end">
+      <div style="max-width:620px"><h2>${title}</h2><p class="sub" style="margin:0">${sub}</p></div>
+      <div class="controls" style="margin:0">${ctrl}</div></div>
+    <div id="qChart"></div><div class="tablewrap" id="qTable" style="margin-top:10px"></div>`;
+  ["qView", "qStat", "qPer", "qShow", "qCat", "qPset", "qMin"].forEach(id => { const e = $("#" + id); if (e) e.onchange = () => { store.set(id, e.value); renderQuart(calcs, s); }; });
+
+  const chartEl = $("#qChart"), tbl = $("#qTable");
+  const clearChart = () => { try { Plotly.purge("qChart"); } catch (e) { } chartEl.innerHTML = ""; };
+  const yr = ys => { const a = ys.flat().filter(v => v != null && isFinite(v)).map(v => v * 100), hi = Math.max(0, ...a), lo = Math.min(0, ...a); return [lo < 0 ? lo * 1.25 : 0, hi * 1.15 + 1]; };
+  const bars = (xs, ys, tickangle) => plot("qChart", [0, 1, 2, 3].map(i => ({ type: "bar", name: QN[i], x: xs, y: ys[i].map(v => v == null ? null : v * 100), marker: { color: QC[i] },
+      text: ys[i].map(v => v == null ? "" : (v * 100).toFixed(1)), textposition: "outside", textfont: { size: 10, color: css("--ink-2") }, cliponaxis: false, hovertemplate: "%{x}<br>" + QN[i] + ": %{y:.1f}%<extra></extra>" })),
+    { height: 380, barmode: "group", bargap: 0.18, margin: { l: 55, r: 20, t: 30, b: 50 }, legend: { orientation: "h", y: 1.1 }, yaxis: { ticksuffix: "%", zeroline: true, range: yr(ys) }, xaxis: { type: "category", automargin: true, tickangle } });
+  const none = msg => { clearChart(); tbl.innerHTML = `<div class="empty">${msg}</div>`; };
+
+  // the per-quartile table used by "All periods" and "One category" views
+  const allTable = (list, multi, only) => {
+    const data = list.map(k => ({ k, q: keys.map(key => QS(k, key)) })).filter(d => d.q.some(Boolean));
+    if (!data.length) { tbl.innerHTML = `<div class="empty">No category has at least ${st.minF} funds with returns for these periods.</div>`; return; }
+    const rows = multi ? [0, 1, 2, 3, "spread"] : [only];
+    const pick = (q, r) => r === "spread" ? spread(q) : qv(q, r);
+    const gl = i => i > 0 && isTr(keys[i - 1]) !== isTr(keys[i]) ? "gl" : "";
+    const colR = keys.map((_, i) => rng(data.flatMap(d => rows.filter(r => r !== "spread" || !multi).map(r => pick(d.q[i], r)))));
+    let h = `<table><thead><tr><th class="l">Category</th>${multi ? `<th class="l">Quartile</th>` : ""}<th>Funds</th>${keys.map((key, i) => `<th class="${gl(i)}">${lab(key)}</th>`).join("")}</tr></thead><tbody>`;
+    data.forEach(d => rows.forEach((r, ri) => {
+      const first = ri === 0, g = first ? "" : " qghost", isSp = r === "spread";
+      h += `<tr class="${first ? "qcat" : ""}${isSp && multi ? " agg" : ""}"><td class="l${g}">${first ? "<b>" + esc(d.k.name) + "</b>" : esc(d.k.name)}</td>${multi ? `<td class="l">${isSp ? "Q1 − Q4 spread" : QN[r]}</td>` : ""}<td class="${g}">${d.k.rows.size}</td>`
+        + keys.map((key, i) => { const v = pick(d.q[i], r); return isSp && multi ? `<td class="${gl(i)}"><b>${fmtP(v)}</b></td>` : td(v, colR[i], gl(i), isSp); }).join("") + `</tr>`;
+    }));
+    tbl.innerHTML = h + `</tbody></table>`;
+  };
+
+  if (st.view === "one") {
+    const data = sorted.map(k => ({ k, q: QS(k, st.per) })).filter(d => d.q);
+    if (!data.length) return none(`No category has at least ${st.minF} funds with ${perLab(st.per)} returns. Lower "Min funds" or change the period.`);
+    bars(data.map(d => d.k.name), [0, 1, 2, 3].map(i => data.map(d => qv(d.q, i))), data.length > 7 ? -30 : 0);
+    const all = rng(data.flatMap(d => [0, 1, 2, 3].map(i => qv(d.q, i)))), sp = rng(data.map(d => spread(d.q)));
+    tbl.innerHTML = `<table><thead><tr><th class="l">Category</th><th class="l">Asset class</th><th>Funds</th>${["Q1", "Q2", "Q3", "Q4"].map(q => `<th>${q} ${stName}</th>`).join("")}<th>Q1 − Q4 spread</th></tr></thead><tbody>`
+      + data.map(d => `<tr class="fund"><td class="l name">${esc(d.k.name)}</td><td class="l">${esc(d.k.ac)}</td><td>${nOf(d.q)}</td>${[0, 1, 2, 3].map(i => td(qv(d.q, i), all)).join("")}${td(spread(d.q), sp, "", true)}</tr>`).join("") + `</tbody></table>`;
+  } else if (st.view === "all") {
+    clearChart();
+    const only = st.show === "all" || st.show === "spread" ? (st.show === "spread" ? "spread" : null) : +st.show.slice(1) - 1;
+    allTable(sorted, st.show === "all", only);
+  } else {
+    const k = sorted.find(x => String(x.cat) === st.cat);
+    if (!k) return none("Pick a category.");
+    const qs = keys.map(key => QS(k, key));
+    if (!qs.some(Boolean)) return none(`${esc(k.name)} has fewer than ${st.minF} funds with returns for these periods. Lower "Min funds".`);
+    bars(keys.map(lab), [0, 1, 2, 3].map(i => qs.map(q => qv(q, i))), keys.length > 8 ? -30 : 0);
+    allTable([k], true);
+  }
 }
 
 /* ============================== FUND DETAILS ============================== */
